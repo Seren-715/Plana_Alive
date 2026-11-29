@@ -1,10 +1,11 @@
+import { projectCharacter } from './character-display.js';
 import { PresenterRenderer } from './renderer.js';
 import { AudioDriver } from './audio.js';
 import { emotionProfiles, haloLabels } from './emotions.js';
 import { wireConversation } from './conversation.js';
 import { ReplyLifetime } from './reply-lifetime.js';
 import { SpeechMouth } from './speech-performance.js';
-import { fetchJSON, loadDisplaySession, validateDisplayState } from './display-session.js';
+import { fetchJSON, loadDisplaySession, validateDisplayState, connectDisplayEvents } from './display-session.js';
 
 const $ = id => document.getElementById(id);
 const obs = ['/obs', '/display'].includes(location.pathname);
@@ -45,9 +46,24 @@ const renderer = new PresenterRenderer($('canvas'), (message, error) => {
   $('loading').textContent = message; $('loading').hidden = !message;
   if (error) toast(message);
 });
-document.addEventListener('plana:desktop-config', event => renderer.desktop.configure(event.detail));
+let desktopProfile;
+function updateDesktopStage() {
+  if (!state || !catalog) return;
+  const local = projectCharacter(state, catalog, desktopProfile);
+  renderer.update(local, catalog);
+  $('subtitle').textContent = local.subtitle || '';
+  $('subtitle').classList.toggle('visible', Boolean(local.subtitle));
+  $('subtitle').setAttribute('aria-hidden', String(!local.subtitle));
+}
+
+document.addEventListener('plana:desktop-config', event => { desktopProfile = event.detail; renderer.desktop.configure(desktopProfile); updateDesktopStage(); });
 document.addEventListener('plana:desktop-pointer', event => { renderer.desktop.pointer = event.detail; });
 document.addEventListener('plana:desktop-pet', event => renderer.desktop.pet(event.detail.phase, event.detail.x, renderer.regions?.head));
+document.addEventListener('plana:desktop-state', event => {
+  if (!catalog) return;
+  try { validateDisplayState(event.detail, catalog); latestRevision=-1;applyState(event.detail); }
+  catch(error){toast(error.message);}
+});
 const audio = new AudioDriver({
   mouth: (amount, features) => { if (!obs && state?.mouthMode === 'auto') patch(speechMouth.sample(state, amount, features, performance.now())); },
   meter: amount => { $('level').style.width = amount * 100 + '%'; $('level-value').textContent = Math.round(amount * 100) + '%'; },
@@ -103,10 +119,7 @@ function applyState(next) {
   if (!obs && state && next.character !== state.character) stopLocal();
   if (!obs) replyLifetime.observe(state, next);
   latestRevision = next.revision; state = next;
-  renderer.update(state, catalog);
-  if (state.subtitle) $('subtitle').textContent = state.subtitle;
-  $('subtitle').classList.toggle('visible', Boolean(state.subtitle));
-  $('subtitle').setAttribute('aria-hidden', String(!state.subtitle));
+  updateDesktopStage();
   if (obs) return;
   if (currentCharacter !== state.character) modelUI();
   // Audio updates must not steal an in-progress edit or rebuild controls.
@@ -137,18 +150,16 @@ async function boot() {
   const initial = await loadDisplaySession();
   catalog = initial.catalog;
   applyState(initial.state);
-  const events = new EventSource('/api/events');
-  events.addEventListener('state', event => {
+  const disconnect = connectDisplayEvents({state: event => {
     try { applyState(JSON.parse(event.data)); }
     catch (error) { toast(error.message); }
-  });
-  events.addEventListener('action', event => {
+  },action: event => {
     const { action: name } = JSON.parse(event.data);
-    renderer.action(name);
+    if (!desktopProfile?.fixedCharacter || desktopProfile.fixedCharacter === state.character || ['stop', 'reset'].includes(name)) renderer.action(name);
     if (name === 'stop' || name === 'reset') stopLocal();
-  });
-  events.onopen = () => { latestRevision = -1; $('connection').textContent = '控制已连接'; $('connection').classList.remove('offline'); };
-  events.onerror = () => { $('connection').textContent = '服务断开 · 正在重连'; $('connection').classList.add('offline'); };
+  },open: () => { latestRevision = -1; $('connection').textContent = '控制已连接'; $('connection').classList.remove('offline'); },
+  error: () => { $('connection').textContent = '服务断开 · 正在重连'; $('connection').classList.add('offline'); }});
+  window.addEventListener('pagehide',disconnect,{once:true});
   if (obs) return;
   wireControls();
   conversation = wireConversation({ audio, player: $('audio-player'), stop: stopLocal, character: () => state.character, toast, replyLifetime, performance: renderer.performance,

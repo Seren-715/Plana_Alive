@@ -39,11 +39,11 @@ app.whenReady().then(async()=>{
       console.log(mode,JSON.stringify({maximumRMS:Math.max(...observations.map(x=>x.rms)),contexts:[...new Set(observations.map(x=>x.context))],status:await run("document.getElementById('status').textContent")}));
       assert.ok(observations.some(x=>x.rms>.01),'No signal for '+mode);
       await until("document.getElementById('audio').paused && !document.getElementById('send').disabled");
-      const timeline=await run('window.playbackTimeline');assert.deepEqual(timeline.map(e=>e.event),['playing','ended','playing','ended']);const gap=timeline[2].time-timeline[1].time;assert.ok(gap>=300,'Missing breath gap: '+gap);console.log('Breath gap ms:',gap);assert.deepEqual(subtitles,['老师，您好。','今天也请多关照。']);console.log('PASS: paired subtitles, two audio segments and completed send');
+      const timeline=await run('window.playbackTimeline');assert.deepEqual(timeline.map(e=>e.event),['playing','ended','playing','ended']);const gap=timeline[2].time-timeline[1].time;assert.ok(gap<250,'Unexpected artificial pause: '+gap);console.log('Segment handoff ms:',gap);assert.deepEqual(subtitles,['老师，您好。','今天也请多关照。']);console.log('PASS: paired subtitles, two audio segments and completed send');
     }
     await run("document.getElementById('tab-settings').click();document.getElementById('feedback-title').value='播放建议';document.getElementById('feedback-content').value='希望更自然的停顿';document.getElementById('feedback-form').requestSubmit(document.getElementById('feedback-submit'))");
     await until("document.getElementById('feedback-status').textContent.includes('反馈已收到')");
-    assert.equal(feedbacks.length,1);assert.equal(feedbacks[0].content,'希望更自然的停顿');assert.equal(feedbacks[0].appVersion,'0.3.7');assert.equal(await run("document.getElementById('feedback-content').value"),'');
+    assert.equal(feedbacks.length,1);assert.equal(feedbacks[0].content,'希望更自然的停顿');assert.equal(feedbacks[0].appVersion,require('../package.json').patchVersion||require('../package.json').version);assert.equal(await run("document.getElementById('feedback-content').value"),'');
     console.log('PASS: client feedback submit, idempotency identifier and form reset');
     console.log('PASS: generated sentences have nonzero WebAudio signal through real panel');
     window.destroy();app.exit(0);

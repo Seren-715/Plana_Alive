@@ -1,38 +1,41 @@
 import { normalizeControl } from './chat-protocol.js';
-import { splitSpeech, speechSegments, speechPause, waitForSpeech } from './speech-segments.js';
+import { splitSpeech, speechSegments } from './speech-segments.js';
 export { splitSpeech } from './speech-segments.js';
 
 // Stop/replacement invalidates every awaited generation result.
 export class Conversation {
-  constructor({ request, prepare, stop, pose, play, status, reply, begin, failed, pause = waitForSpeech }) {
-    Object.assign(this, { request, prepare, stop, pose, play, status, reply, begin, failed, pause });
-    this.histories = { plana: [], arona: [] }; this.controller = null;
+  constructor({ request, prepare, stop, pose, play, status, reply, begin, failed, textWhileWaiting = false }) {
+    Object.assign(this, { request, prepare, stop, pose, play, status, reply, begin, failed, textWhileWaiting });
+    this.histories = { plana: [], arona: [] }; this.engagements = { plana: null, arona: null }; this.controller = null;
   }
   cancel() { this.controller?.abort(); this.controller = null; this.status('已停止'); }
-  clear() { this.cancel(); this.histories = { plana: [], arona: [] }; }
-  async run(text, character, chat = false, voice = true) {
+  clear() { this.cancel(); this.histories = { plana: [], arona: [] }; this.engagements = { plana: null, arona: null }; }
+  async run(text, character, chat = false, voice = true, options = {}) {
     this.stop();
     this.begin?.(voice);
     const controller = new AbortController(); this.controller = controller;
     const { signal } = controller;
     const current = () => { if (signal.aborted || this.controller !== controller) throw new DOMException('已取消', 'AbortError'); };
-    let answered = false;
+    let answered = false, answer;
     try {
-      if (voice) { await this.prepare(); current(); }
-      let answer = { reply: text, speech: text };
+      if (voice && !this.textWhileWaiting) { await this.prepare(); current(); }
+      answer = { reply: text, speech: text };
       if (chat) {
         this.status('正在思考…');
-        answer = await this.request('/api/chat', { text, character, history: this.histories[character].slice(-20) }, signal);
+        answer = options.answer ?? await this.request('/api/chat', { text, character, history: this.histories[character].slice(-20), ...(this.engagements[character] ? { engagement: this.engagements[character] } : {}) }, signal);
         current(); answered = true;
-        this.histories[character].push({ role: 'user', content: text }, { role: 'assistant', content: answer.reply });
+        if (answer.engagement) this.engagements[character] = { ...answer.engagement };
+        if (!options.proactive) this.histories[character].push({ role: 'user', content: text });
+        this.histories[character].push({ role: 'assistant', content: answer.reply });
         this.histories[character] = this.histories[character].slice(-20);
-        this.reply(text, answer.reply);
+        this.reply(options.proactive ? '（普拉娜主动问话）' : text, answer.reply);
       }
       current();
       const control = chat ? normalizeControl(answer.control ?? { emotion: answer.emotion ?? 'neutral', intensity: answer.intensity ?? 0.5 }, character) : { actions: [] };
       const { actions, ...pose } = control;
-      await this.pose({ ...pose, subtitle: voice ? '' : answer.reply, mouthMode: 'auto', mouth: 0 }, signal);
+      await this.pose({ ...pose, subtitle: voice && !this.textWhileWaiting ? '' : answer.reply, mouthMode: 'auto', mouth: 0 }, signal);
       current();
+      if(voice && this.textWhileWaiting){await this.prepare();current();}
       for (const action of actions) {
         await this.request('/api/action', { action }, signal);
         current();
@@ -45,28 +48,31 @@ export class Conversation {
         let pending = synthesize(chunks[0].speech);
         for (let i = 0; i < chunks.length; i++) {
           if (i > 0) this.begin?.(true);
-          const gapStarted = performance.now();
           const result = await pending;
           current(); if (result.error) throw result.error;
-          if (i > 0) {
-            const remaining = speechPause(chunks[i - 1].reply) - (performance.now() - gapStarted);
-            if (remaining > 0) await this.pause(remaining, signal);
-            current();
-          }
           const more = i + 1 < chunks.length;
+          const segmentControl = chunks[i].control === undefined ? null : normalizeControl(chunks[i].control, character);
           await this.play(result.value, signal, async () => {
             current();
-            await this.pose({ subtitle: chunks[i].reply }, signal);
+            const { actions: segmentActions = [], ...segmentPose } = segmentControl ?? {};
+            await this.pose({ ...segmentPose, subtitle: chunks[i].reply }, signal);
             current();
             this.status(chunks.length > 1 ? `正在说话 · ${i + 1}/${chunks.length}` : '正在说话…');
             if (more) pending = synthesize(chunks[i + 1].speech);
+            for(const action of segmentActions){await this.request('/api/action',{action},signal);current();}
           }, true);
           current();
         }
         current(); this.status('语音已就绪 · 播放口型随音量变化');
       } else this.status('回复已显示');
     } catch (e) {
-      if (e.name !== 'AbortError' && !signal.aborted) { this.failed?.(); this.status((answered ? '回复已保留，后续处理失败：' : '请求失败：') + e.message); }
+      if (e.name !== 'AbortError' && !signal.aborted) {
+        this.failed?.();
+        if (answered && this.textWhileWaiting) {
+          try { await this.pose({ subtitle: answer.reply, mouth: 0 }, signal); } catch {}
+        }
+        this.status((answered ? '回复已保留，后续处理失败：' : '请求失败：') + e.message);
+      }
     } finally { if (this.controller === controller) this.controller = null; }
   }
 }

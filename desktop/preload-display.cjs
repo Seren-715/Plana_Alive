@@ -9,6 +9,7 @@ function applyProfile() {
 }
 ipcRenderer.on('display:settings', (_event, value) => { profile = value; applyProfile(); });
 ipcRenderer.on('display:pointer', (_event, value) => dispatch('plana:desktop-pointer', value));
+ipcRenderer.on('display:state', (_event, value) => dispatch('plana:desktop-state', value));
 const inHead = event => {
   try { const r = JSON.parse(event.target.dataset.headRect); return event.clientX >= r.x && event.clientX <= r.x + r.width && event.clientY >= r.y && event.clientY <= r.y + r.height; } catch { return false; }
 };

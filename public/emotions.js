@@ -11,11 +11,11 @@ export const haloLabels = { auto:'随表情', normal:'普通', happy:'开心', l
 export const emotionProfiles = {
   neutral: { label:'平静', plana:['00','00'], arona:['00','00'], halo:'normal', tilt:0, lean:0 },
   happy: { label:'开心', plana:['15','16'], arona:['20','12'], halo:'happy', tilt:3, lean:1 },
-  excited: { label:'兴奋', plana:['08','09'], arona:['22','25'], halo:'happy', tilt:-4, lean:2 },
+  excited: { label:'兴奋', plana:['15','09'], arona:['22','25'], halo:'happy', tilt:-4, lean:2 },
   affection: { label:'喜爱', plana:['18','17'], arona:['11','21'], halo:'love', tilt:5, lean:1 },
-  surprised: { label:'惊讶', plana:['07','14'], arona:['04','28'], halo:'surprised', tilt:-3, lean:-2 },
+  surprised: { label:'惊讶', plana:['08','07'], arona:['04','28'], halo:'surprised', tilt:-3, lean:-2 },
   angry: { label:'生气', plana:['11','10'], arona:['14','05'], halo:'angry', tilt:-3, lean:2 },
-  sad: { label:'低落', plana:['06','12'], arona:['07','17'], halo:'depressed', tilt:4, lean:-2 },
+  sad: { label:'低落', plana:['06','06'], arona:['07','17'], halo:'depressed', tilt:4, lean:-2 },
   embarrassed: { label:'为难', plana:['04','12'], arona:['15','19'], halo:'depressed', tilt:5, lean:-1 },
   dizzy: { label:'眩晕', plana:['13','13'], arona:['30','29'], halo:'depressed', tilt:7, lean:-3 },
 };

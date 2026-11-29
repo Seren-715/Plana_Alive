@@ -1,0 +1,30 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+const android=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),root=path.dirname(android);
+await import('./prepare.mjs');
+const sdk=process.env.ANDROID_HOME||path.join(root,'local-data/android-toolchain/sdk'),tools=path.join(sdk,'build-tools/35.0.0'),jar=path.join(sdk,'platforms/android-35/android.jar');
+if(!fs.existsSync(jar)||!fs.existsSync(path.join(tools,'aapt.exe')))throw Error('Missing Android SDK platform 35/build-tools 35.0.0. Set ANDROID_HOME to an installed SDK.');
+const work=path.join(android,'app/build/manual'),release=path.join(android,'release');fs.mkdirSync(work,{recursive:true});fs.mkdirSync(release,{recursive:true});
+const run=(name,args,cwd=work)=>execFileSync(name,args,{cwd,stdio:'inherit',windowsHide:true});
+const generated=path.join(work,'generated'),classes=path.join(work,'classes'),dex=path.join(work,'dex');for(const dir of [generated,classes,dex])fs.mkdirSync(dir,{recursive:true});
+const unsigned=path.join(work,'unsigned.apk');
+const manifest=path.join(work,'AndroidManifest.xml');fs.writeFileSync(manifest,fs.readFileSync(path.join(android,'app/src/main/AndroidManifest.xml'),'utf8').replace('<manifest ', '<manifest package="cc.plana.alive" '));
+run(path.join(tools,'aapt.exe'),['package','-f','-M',manifest,'-S',path.join(android,'app/src/main/res'),'-A',path.join(android,'app/src/main/assets'),'-I',jar,'-F',unsigned,'-J',generated,'--min-sdk-version','26','--target-sdk-version','35','--version-code','4','--version-name','0.2.1','--custom-package','cc.plana.alive']);
+const files=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(path.join(dir,e.name)):e.name.endsWith('.java')?[path.join(dir,e.name)]:[]);
+run('javac',['-encoding','UTF-8','--release','8','-classpath',jar,'-d',classes,...files(path.join(android,'app/src/main/java')),...files(generated)]);
+run('jar',['--create','--file',path.join(work,'classes.jar'),'-C',classes,'.']);
+run('java',['-cp',path.join(tools,'lib/d8.jar'),'com.android.tools.r8.D8','--lib',jar,'--min-api','26','--output',dex,path.join(work,'classes.jar')]);
+run(path.join(tools,'aapt.exe'),['add',unsigned,'classes.dex'],dex);
+const aligned=path.join(work,'aligned.apk');run(path.join(tools,'zipalign.exe'),['-f','-p','4',unsigned,aligned]);
+const privateDir=path.join(root,'deploy/private'),keyfile=path.join(privateDir,'android-signing.p12'),passwordFile=path.join(privateDir,'android-signing.password');fs.mkdirSync(privateDir,{recursive:true});
+if(!fs.existsSync(keyfile)){
+    if(!fs.existsSync(passwordFile))fs.writeFileSync(passwordFile,crypto.randomBytes(24).toString('base64'),{mode:0o600});
+    run('keytool',['-genkeypair','-keystore',keyfile,'-storepass:file',passwordFile,'-keypass:file',passwordFile,'-storetype','PKCS12','-alias','plana','-keyalg','RSA','-keysize','3072','-validity','10000','-dname','CN=PLANA ALIVE Android']);
+}
+const output=path.join(release,'PlanaAlive-Android-0.2.1.apk');
+run('java',['-jar',path.join(tools,'lib/apksigner.jar'),'sign','--ks',keyfile,'--ks-pass','file:'+passwordFile,'--out',output,aligned]);
+run('java',['-jar',path.join(tools,'lib/apksigner.jar'),'verify','--verbose',output]);
+console.log(output);console.log('SHA256 '+crypto.createHash('sha256').update(fs.readFileSync(output)).digest('hex'));

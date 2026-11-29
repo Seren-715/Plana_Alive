@@ -17,3 +17,8 @@ config.local.json*
 *.sqlite*
 *.pem
 *.key
+
+deploy/private/
+output/
+*.p12
+*.password

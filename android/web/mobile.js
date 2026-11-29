@@ -1,0 +1,238 @@
+import {PresenterRenderer} from './shared/renderer.js';
+import {Conversation,startPlayback} from './shared/conversation.js';
+import {AudioDriver} from './shared/audio.js';
+import {ReplyLifetime} from './shared/reply-lifetime.js';
+import {SpeechMouth} from './shared/speech-performance.js';
+import {emotionPatch} from './shared/emotions.js';
+import './shared/proactive-controller.js';
+import {normalizeSettings} from './settings.js';
+import {createChatChannel} from './chat-channel.js';
+import {createMobileAgent} from './mobile-agent.js';
+const $=id=>document.getElementById(id),native=window.Android,player=$('audio');
+let state,catalog,renderer,conversation,lifetime,audio,objectURL,busy=false,connected=false,sequence=0,isOverlay=false,paused=false,feedbackId,sendEpoch=0,sendFailed=false;
+const pending=new Map();
+let settings=normalizeSettings();
+try{settings=normalizeSettings(JSON.parse(localStorage.getItem('settings')));}catch{}
+let apiConfig={channel:'cloud'},agent,proactive,activeProactive=false,backgrounded=false,observation=null,lastSample=0,resumeWaiters=[],savingApi=false;
+let promptPromise;
+const channel=createChatChannel({network,config:()=>apiConfig,prompt:()=>promptPromise??=fetch('/shared/plana-prompt.json').then(r=>r.json()).then(v=>v.systemPrompt)});
+const command=(name,data={})=>native?.command(name,JSON.stringify(data));
+const diagnostic=(event,details={})=>{try{native?.log?.(event,JSON.stringify(details));}catch{}};
+window.addEventListener('error',event=>diagnostic('web_error',{errorType:event.error?.name||'Error',line:Math.max(0,event.lineno||0)}));
+window.addEventListener('unhandledrejection',event=>diagnostic('web_rejection',{errorType:event.reason?.name||'Error'}));
+function status(text){$('status').textContent=text;}
+function network(route,body,signal){
+  if(!native)return Promise.reject(Error('请在 Android 应用中打开'));
+  signal?.throwIfAborted();const id='mobile-'+(++sequence);
+  return new Promise((resolve,reject)=>{
+    const abort=()=>{native.cancel(id);settle(null,new DOMException('已停止','AbortError'));};
+    const timeout=setTimeout(()=>{native.cancel(id);settle(null,Error('云端响应超时，请重试'));},100000);
+    const settle=(value,error)=>{clearTimeout(timeout);signal?.removeEventListener('abort',abort);pending.delete(id);error?reject(error):resolve(value);};
+    pending.set(id,settle);signal?.addEventListener('abort',abort,{once:true});
+    try{native.request(id,route,body===undefined?null:JSON.stringify(body));}catch(error){settle(null,error);}
+  });
+}
+window.nativeResult=(id,value,error)=>pending.get(id)?.(value,error?Object.assign(Error(typeof error==='string'?error:error.message),{code:error.code}):null);
+function pose(value){
+  const previous=state;
+  const emotion=value.emotion&&value.emotion!=='custom'?emotionPatch('plana',value.emotion,value.intensity??state.intensity):{};
+  state={...state,...emotion,...value,revision:state.revision+1};
+  renderer.update(state,catalog);lifetime.observe(previous,state);
+  $('bubble').textContent=state.subtitle;$('bubble').hidden=!settings.subtitles||!state.subtitle;return state;
+}
+async function request(route,body,signal){
+  signal?.throwIfAborted();
+  if(route==='/api/control')return pose(body);
+  if(route==='/api/action'){renderer.action(body.action);return state;}
+  if(route==='/api/chat'){
+    const answer=await agent.chat(body,signal);
+    await whenVisible(signal);return answer;
+  }
+  return network(route,body,signal);
+}
+function halt(){conversation?.cancel();lifetime?.cancel();player.pause();audio?.stop();renderer?.performance.end();if(state)pose({mouth:0,subtitle:''});}
+function showComposer(show){
+  $('composer').hidden=!show;command('focus',{value:show});
+  if(show)setTimeout(()=>$('message').focus(),150);else $('message').blur();
+}
+function entry(user,reply){const p=document.createElement('p');p.textContent=user==='（普拉娜主动问话）'?`普拉娜 · 主动：${reply}`:`老师：${user}\n普拉娜：${reply}`;$('chat-log').append(p);while($('chat-log').children.length>30)$('chat-log').firstChild.remove();}
+async function send(event){
+  event?.preventDefault();const text=$('message').value.trim();if(!text||(busy&&!activeProactive))return;
+  if(activeProactive){sendEpoch++;halt();activeProactive=false;busy=false;}
+  busy=true;$('send').disabled=true;
+  proactive.userMessage();await proactive.interrupt();
+  if(/^(?:普拉娜[，,。\s]*)?(?:先)?(?:安静|别打扰|不要主动说话|暂时别说话)/u.test(text))pauseAwareness();
+  busy=true;sendFailed=false;const epoch=++sendEpoch;$('send').disabled=true;showComposer(false);const original=text;
+  try{
+    if(!connected){status('尚未连接云端，正在重连…');await connect();if(!connected||epoch!==sendEpoch||paused)return;}
+    await conversation.run(text,'plana',true,settings.voice);if(epoch===sendEpoch&&!sendFailed&&$('message').value.trim()===original)$('message').value='';
+  }
+  finally{if(epoch===sendEpoch){busy=false;$('send').disabled=false;}}
+}
+async function touchVoice(){
+  if(busy)return;
+  renderer.action('pat');if(!settings.touchVoice)return;
+  try{
+    halt();command('audio');await audio.ensureContext();
+    const line=1+Math.floor(Math.random()*5);player.src=`/voices/np0035_work_talk_${line}.ogg`;
+    await audio.file(player);renderer.performance.start();await player.play();status('原声互动');
+  }catch(error){status('原声播放失败：'+error.message);}
+}
+async function connect(){
+  connected=false;$('reconnect').disabled=true;
+  try{const config=await network('/api/inference/config');if(apiConfig.channel==='custom'?!apiConfig.ready:!config.chatReady)throw Error('聊天接口尚未配置');connected=true;status('老师，想说些什么？');}
+  catch(error){status(error.message+' · 点击重新连接');}
+  finally{$('reconnect').disabled=false;}
+}
+async function announcement(){
+  try{
+    const envelope=await network('/api/releases/latest');
+    // Announcements are informational only. Desktop EXE metadata is never installed on Android.
+    const key=await fetch('/update-public-key.json').then(r=>r.json());
+    const der=Uint8Array.from(atob(key.publicKey.replace(/-----[^-]+-----/g,'').replace(/\s/g,'')),c=>c.charCodeAt(0));
+    const publicKey=await crypto.subtle.importKey('spki',der,{name:'Ed25519'},false,['verify']);
+    const signature=Uint8Array.from(atob(envelope.signature),c=>c.charCodeAt(0));
+    if(!await crypto.subtle.verify('Ed25519',publicKey,signature,new TextEncoder().encode(envelope.payload)))throw Error('公告签名无效');
+    const data=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(envelope.payload),c=>c.charCodeAt(0))));
+    if(data.schema!==1||!Number.isFinite(Date.parse(data.checkedAt))||Math.abs(Date.now()-Date.parse(data.checkedAt))>86400000)return;
+    const a=data.announcement;if(!a?.body||a.id===localStorage.getItem('announcement'))return;
+    $('announcement-title').textContent=a.title||'软件公告';$('announcement-body').textContent=a.body;
+    $('announcement').showModal();$('announcement-close').onclick=()=>{$('announcement').close();localStorage.setItem('announcement',a.id);};
+  }catch(error){console.info('Announcement unavailable:',error.message);}
+}
+function configure(){
+  const next={...settings};for(const [key,id]of Object.entries(settingControls))next[key]=typeof settings[key]==='boolean'?$(id).checked:Number($(id).value);
+  settings=normalizeSettings(next);applySettings();
+  proactive?.touch();if(!settings.agentEnabled||!settings.awarenessEnabled||!settings.windowTextEnabled)agent?.clearMemory();
+  syncNativeSettings().catch(e=>status(e.message));
+}
+const settingControls={voice:'voice',touchVoice:'touch-voice',zoom:'zoom',font:'font',subtitles:'subtitles',subtitleLines:'subtitle-lines',subtitleSeconds:'subtitle-seconds',subtitleTail:'subtitle-tail',agentEnabled:'agent-enabled',awarenessEnabled:'awareness-enabled',windowTextEnabled:'window-text',proactiveEnabled:'proactive-enabled',proactiveVoice:'proactive-voice',awarenessPollSeconds:'poll-seconds',proactiveInterval:'check-seconds',proactiveCooldown:'cooldown-seconds'};
+function applySettings(){localStorage.setItem('settings',JSON.stringify(settings));document.documentElement.style.setProperty('--subtitle',settings.font+'px');document.documentElement.style.setProperty('--subtitle-lines',String(settings.subtitleLines));for(const [key,id]of Object.entries(settingControls)){if(typeof settings[key]==='boolean')$(id).checked=settings[key];else $(id).value=settings[key];}if(state)pose({zoom:settings.zoom});lifetime?.refreshSubtitle();}
+function syncNativeSettings(){return network('/local/device/settings',{agentEnabled:settings.agentEnabled,awarenessEnabled:settings.awarenessEnabled,windowTextEnabled:settings.windowTextEnabled,awarenessPausedUntil:proactive?.pausedUntil||0});}
+function pauseAwareness(){proactive.pause(30);agent.clearMemory();observation=null;syncNativeSettings().catch(e=>status(e.message));}
+function whenVisible(signal){signal.throwIfAborted();if(!backgrounded)return Promise.resolve();return new Promise((resolve,reject)=>{const finish=()=>{signal.removeEventListener('abort',abort);resumeWaiters=resumeWaiters.filter(f=>f!==finish);signal.aborted?reject(new DOMException('已停止','AbortError')):resolve();};const abort=()=>finish();resumeWaiters.push(finish);signal.addEventListener('abort',abort,{once:true});});}
+function renderApi(value){apiConfig=value;$('api-channel').value=value.channel;$('api-url').value=value.url||'';$('api-model').value=value.model||'';$('api-mode').value=value.promptMode||'system';$('api-key').value='';$('api-key').placeholder=value.hasApiKey?'已保存，留空保留':'可选';}
+async function saveApi(clear=false){
+  if(savingApi)return;savingApi=true;for(const button of $('api-form').querySelectorAll('button'))button.disabled=true;
+  sendEpoch++;halt();proactive.interrupt();busy=false;activeProactive=false;$('send').disabled=false;
+  const key=$('api-key').value;
+  const patch=clear?{apiKey:''}:{channel:$('api-channel').value,url:$('api-url').value.trim(),model:$('api-model').value.trim(),promptMode:$('api-mode').value,...(key?{apiKey:key}:{})};
+  $('api-status').textContent='正在保存…';
+  try{renderApi(await network('/local-api/settings',patch));$('api-status').textContent='已保存；Key 仅保存在本机。';await connect();}catch(error){$('api-status').textContent=error.message;}finally{savingApi=false;for(const button of $('api-form').querySelectorAll('button'))button.disabled=false;}
+}
+function installLogControls(){
+  $('settings-open').onclick=$('overlay-menu').onclick=()=>{command('focus',{value:true});$('settings').showModal();};
+  $('settings-close').onclick=()=>{$('settings').close();command('focus',{value:false});};
+  $('logs-upload').onclick=async()=>{
+    const button=$('logs-upload');button.disabled=true;$('logs-status').textContent='正在上传…';
+    try{const report=JSON.parse(native.logs());report.requestId=crypto.randomUUID();report.note=$('logs-note').value.trim();const result=await network('/api/diagnostics/logs',report);$('logs-status').textContent='日志已上传 · '+result.id;$('logs-note').value='';}
+    catch(error){$('logs-status').textContent=error.message;}finally{button.disabled=false;}
+  };
+}
+function installControls(){
+  $('composer').onsubmit=send;
+  $('message').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}};
+  $('chat-open').onclick=()=>showComposer(true);$('composer-close').onclick=()=>showComposer(false);
+  $('settings-open').onclick=$('overlay-menu').onclick=()=>{command('focus',{value:true});$('settings').showModal();};
+  $('settings-close').onclick=()=>{$('settings').close();command('focus',{value:false});};
+  $('overlay-start').onclick=()=>command('overlay');$('return-app').onclick=()=>command('open');
+  $('overlay-stop').onclick=()=>{command('open');};
+  $('locked').onchange=()=>command('lock',{value:$('locked').checked});
+  $('pass').onclick=()=>{if(confirm('开启后从通知栏点击“恢复触摸”即可恢复操作。')){$('settings').close();command('pass',{value:true});}};
+  $('window-size').oninput=()=>command('resize',{scale:Number($('window-size').value)});
+  $('geometry-apply').onclick=()=>command('resize',{width:Number($('window-width').value),height:Number($('window-height').value),x:Number($('window-x').value),y:Number($('window-y').value)});
+  $('accessibility-open').onclick=()=>command('accessibility');
+  $('pause-awareness').onclick=pauseAwareness;$('resume-awareness').onclick=()=>{proactive.resume();syncNativeSettings().catch(e=>status(e.message));};
+  $('api-form').onsubmit=event=>{event.preventDefault();saveApi();};$('api-clear').onclick=()=>saveApi(true);
+  $('pet').onclick=()=>renderer.action('pat');$('stop').onclick=()=>{sendEpoch++;halt();busy=false;$('send').disabled=false;};$('reconnect').onclick=connect;
+  $('history-open').onclick=()=>{$('settings').close();$('history').showModal();};$('history-close').onclick=()=>{$('history').close();command('focus',{value:false});};
+  $('history-clear').onclick=()=>{halt();conversation.clear();$('chat-log').replaceChildren();};
+  for(const id of Object.values(settingControls))$(id).onchange=configure;
+  $('voice').checked=settings.voice;$('touch-voice').checked=settings.touchVoice;$('zoom').value=settings.zoom;$('font').value=settings.font;
+  document.documentElement.style.setProperty('--subtitle',settings.font+'px');
+  $('feedback').onsubmit=async event=>{
+    event.preventDefault();const button=event.submitter;button.disabled=true;
+    try{feedbackId??=crypto.randomUUID();const result=await network('/api/feedback',{requestId:feedbackId,category:$('feedback-category').value,title:$('feedback-title').value.trim(),content:$('feedback-content').value.trim(),appVersion:'android-0.2.1'});$('feedback-status').textContent='反馈已收到 · '+result.id;$('feedback').reset();feedbackId=null;}
+    catch(error){$('feedback-status').textContent=error.message;}finally{button.disabled=false;}
+  };
+}
+function touchControls(){
+  const canvas=$('canvas');const pointers=new Map();let gesture,pinch;
+  canvas.onpointerdown=event=>{
+    canvas.setPointerCapture(event.pointerId);pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    if(pointers.size>1){renderer.desktop.pet('end',0);gesture=null;const [a,b]=[...pointers.values()];pinch={distance:Math.hypot(a.x-b.x,a.y-b.y),zoom:state.zoom};return;}
+    const bounds=canvas.getBoundingClientRect(),head=renderer.regions?.head;const x=event.clientX-bounds.left,y=event.clientY-bounds.top;
+    const isHead=head&&x>=head.x&&x<=head.x+head.width&&y>=head.y&&y<=head.y+head.height;
+    gesture={x:event.screenX,y:event.screenY,startX:event.screenX,startY:event.screenY,moved:false,head:isHead,time:Date.now()};
+    if(isHead)renderer.desktop.pet('start',event.clientX,head);
+  };
+  canvas.onpointermove=event=>{
+    if(!pointers.has(event.pointerId))return;pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    if(pointers.size>1&&pinch){const [a,b]=[...pointers.values()];const next=Math.max(.3,Math.min(3,pinch.zoom*Math.hypot(a.x-b.x,a.y-b.y)/Math.max(pinch.distance,1)));pose({zoom:next});$('zoom').value=next;return;}
+    if(!gesture)return;
+    const dx=event.screenX-gesture.x,dy=event.screenY-gesture.y;
+    if(Math.hypot(event.screenX-gesture.startX,event.screenY-gesture.startY)>7)gesture.moved=true;
+    if(gesture.head)renderer.desktop.pet('move',event.clientX,renderer.regions?.head);
+    else if(isOverlay&&gesture.moved)command('drag',{dx,dy});
+    gesture.x=event.screenX;gesture.y=event.screenY;
+  };
+  const end=event=>{
+    pointers.delete(event.pointerId);renderer.desktop.pet('end',0);
+    if(event.type==='pointerup'&&gesture&&!gesture.moved&&Date.now()-gesture.time<450&&!gesture.head)touchVoice();
+    if(pinch){settings.zoom=state.zoom;localStorage.setItem('settings',JSON.stringify(settings));}
+    gesture=null;if(pointers.size===0)pinch=null;
+  };canvas.onpointerup=end;canvas.onpointercancel=end;
+}
+window.mobileMode=value=>{isOverlay=value;document.body.classList.toggle('overlay',value);$('overlay-start').hidden=value;$('return-app').hidden=!value;$('overlay-menu').hidden=!value;$('overlay-settings').hidden=!value;$('geometry-settings').hidden=!value;showComposer(false);};
+window.mobileGeometry=(width,height,x,y)=>{for(const [id,value]of Object.entries({'window-width':width,'window-height':height,'window-x':x,'window-y':y}))$(id).value=Math.round(value);};
+window.mobileWindow=(locked,pass)=>{$('locked').checked=locked;$('pass').textContent=pass?'点击穿透中':'开启点击穿透';};
+window.mobileBack=()=>{const open=document.querySelector('dialog[open]');if(open){open.close();command('focus',{value:false});}else if(!$('composer').hidden)showComposer(false);else command('background');};
+window.mobileBackground=()=>{backgrounded=true;proactive?.touch();agent?.clearMemory();observation=null;player.pause();audio?.context?.suspend();if(renderer)renderer.state=null;};
+window.mobilePause=()=>{diagnostic('app_pause');paused=true;backgrounded=true;proactive?.touch();agent?.clearMemory();observation=null;sendFailed=true;sendEpoch++;busy=false;activeProactive=false;$('send').disabled=false;halt();if(audio?.context)audio.context.suspend();if(renderer){renderer.state=null;renderer.desktop.pet('end',0);}for(const [id,settle]of pending){native?.cancel(id);settle(null,new DOMException('已暂停','AbortError'));}for(const finish of [...resumeWaiters])finish();};
+window.mobileResume=()=>{diagnostic('app_resume');paused=false;backgrounded=false;proactive?.touch();audio?.context?.resume().catch(()=>{});for(const finish of [...resumeWaiters])finish();if(renderer&&state)renderer.state=state;if(conversation&&!connected&&!pending.size)connect();};
+// Audio focus changes are not an application lifecycle pause: keep text and requests alive.
+let audioFocusPaused=false;
+window.mobileAudioFocus=change=>{
+  diagnostic('audio_focus',{status:Math.abs(change)});
+  player.volume=change===-3 ? .2 : 1;
+  if(change===-1||change===-2){audioFocusPaused=audioFocusPaused||!player.paused;player.pause();audio?.context?.suspend();status('语音被其他应用暂停，文字回复仍可查看');}
+  if(change===1&&!paused&&!backgrounded){audio?.context?.resume().catch(()=>{});if(audioFocusPaused&&player.getAttribute('src')&&!player.ended)player.play().catch(()=>{});audioFocusPaused=false;}
+};
+async function boot(){
+  try{
+    catalog=await fetch('/catalog.json').then(r=>r.json());
+    state={character:'plana',revision:0,expression:'00',mouthMode:'auto',mouth:0,closedMouth:'Mouth_01',openMouth:'Mouth_04',gazeX:0,gazeY:0,zoom:settings.zoom,x:0,y:0,subtitle:'',emotion:'neutral',intensity:.3,halo:'auto',headTilt:0,bodyLean:0,haloLift:0,haloRotation:0,blush:-1,sweat:-1,tears:-1,flip:false};
+    renderer=new PresenterRenderer($('canvas'),message=>{$('loading').textContent=message;});renderer.desktop.configure({headpat:true,mouseTracking:false,clickThrough:false});
+    lifetime=new ReplyLifetime({readState:()=>state,pose:async value=>pose(value),timing:()=>({silentMaxMs:settings.subtitleSeconds*1000,audioTailMs:settings.subtitleTail*1000}),onError:e=>status(e.message)});
+    const mouth=new SpeechMouth();audio=new AudioDriver({mouth:(amount,features)=>{if(state&&!paused)pose(mouth.sample(state,amount,features,performance.now()));},meter:()=>{},status:()=>{}});
+    conversation=new Conversation({request,textWhileWaiting:true,pose:async value=>pose(value),prepare:async()=>{command('audio');await audio.ensureContext();},stop:halt,status,reply:entry,begin:voice=>{if(voice){lifetime.expectAudio();renderer.performance.prepare();}},failed:()=>{sendFailed=true;lifetime.audioEnded();},
+      play:async(value,signal,onStarted,waitForEnd)=>{
+        if(objectURL)URL.revokeObjectURL(objectURL);const bytes=Uint8Array.from(atob(value.audio),c=>c.charCodeAt(0));objectURL=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));player.src=objectURL;
+        await audio.file(player);signal.throwIfAborted();await startPlayback(player,signal,onStarted,waitForEnd);
+      }});
+    player.onplaying=()=>{diagnostic('audio_playing');renderer.performance.start();lifetime.audioStarted();};player.onended=()=>{diagnostic('audio_ended');audio.stop();renderer.performance.end();lifetime.audioEnded();status('老师，我在。');};player.onerror=()=>{diagnostic('audio_error');audio.stop();lifetime.audioEnded();status('语音播放失败，请重试');};
+    const observationAllowed=()=>settings.agentEnabled&&settings.awarenessEnabled&&!paused&&!backgrounded&&Date.now()>=proactive.pausedUntil&&native?.accessibility?.();
+    agent=createMobileAgent({network,chat:channel,settings:()=>settings,observationAllowed,confirm:async()=>true});
+    proactive=globalThis.PlanaInitiative.createProactiveController({settings:()=>settings,observation:()=>observation,history:()=>conversation.histories.plana,now:()=>Date.now(),
+      blocked:()=>paused||backgrounded?'应用已暂停':!isOverlay?'开启悬浮角色后可主动陪伴':!connected?'等待云端连接':!native?.accessibility?.()?'请先开启系统辅助功能':busy||!player.paused||!$('composer').hidden||document.querySelector('dialog[open]')?'正在聊天或设置中':'',
+      generate:(body,signal,options)=>agent.chat({...body,...(conversation.engagements.plana?{engagement:conversation.engagements.plana}:{})},signal,options),
+      deliver:async answer=>{
+        if(busy||paused||backgrounded||!$('composer').hidden||document.querySelector('dialog[open]'))return false;
+        busy=true;activeProactive=true;const epoch=++sendEpoch;
+        conversation.run('', 'plana',true,settings.proactiveVoice,{proactive:true,answer}).finally(()=>{if(epoch===sendEpoch){busy=false;activeProactive=false;}});
+        return true;
+      },onError:()=>diagnostic('proactive_failed',{errorType:'RequestError'})});
+    document.addEventListener('pointerdown',()=>proactive.touch(),{passive:true});$('message').addEventListener('input',()=>proactive.touch());
+    renderer.update(state,catalog);installControls();touchControls();applySettings();
+    await syncNativeSettings();renderApi(await network('/local-api/settings'));
+    setInterval(()=>{
+      if(paused||backgrounded)return;
+      if(Date.now()-lastSample>=settings.awarenessPollSeconds*1000){lastSample=Date.now();try{observation=observationAllowed()?JSON.parse(native.observation()):null;}catch{observation=null;}if(!observationAllowed())agent.clearMemory();}
+      proactive.tick().catch(()=>{});const info=proactive.inspect();$('awareness-status').textContent=`${info.reason} · 未获回应 ${info.unanswered}/${info.unansweredLimit} 次 · 已判断 ${info.checks} 次`;
+    },1000);
+    if(paused)renderer.state=null;else connect().finally(()=>{if(!paused)announcement();});
+    window.mobileDiagnostics=()=>({...renderer.diagnostics(),state,connected,busy,pending:pending.size,mode:isOverlay?'overlay':'app',initiative:proactive.inspect()});
+    diagnostic('web_ready');
+  }catch(error){diagnostic('boot_failed',{errorType:error.name||'Error'});$('loading').textContent='启动失败：'+error.message;}
+}
+installLogControls();boot();

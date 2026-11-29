@@ -1,6 +1,6 @@
-# PLANA ALIVE · Windows 客户端
+# PLANA ALIVE · Windows / Android 客户端
 
-普拉娜桌面客户端源码，当前版本 **0.3.7**。使用 Electron 和 Spine 3.8 角色渲染，支持透明桌面角色、拖动与锁定、点击穿透、鼠标跟随、摸头互动、精简输入框、角色字幕气泡，以及通过云端服务进行文字聊天与语音播放。
+普拉娜桌面客户端源码，Windows 当前版本 **0.3.8.018**，Android 测试版 **0.2.1**。使用 Electron 和 Spine 3.8 角色渲染，支持透明桌面角色、拖动与锁定、点击穿透、鼠标跟随、摸头互动、精简输入框、角色字幕气泡，以及通过云端服务进行文字聊天与语音播放。
 
 ## 环境与资源
 
@@ -27,7 +27,7 @@ npm start
 npm run build
 ```
 
-产物：`desktop/release/0.3.7/portable/PlanaAlive-0.3.7-Portable.exe`。单文件版启动时会将运行组件解压到临时目录；用户设置独立保存在 Windows 用户应用数据目录。此仓库只提交源码，不提交运行库、依赖或构建产物。
+产物：`desktop/release/0.3.8/portable/PlanaAlive-0.3.8.018-Portable.exe`。单文件版启动时会将运行组件解压到临时目录；用户设置独立保存在 Windows 用户应用数据目录。此仓库只提交源码，不提交运行库、依赖或构建产物。
 
 ## 云端服务
 
@@ -67,6 +67,14 @@ Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 
 ## Pre-Release 更新与反馈
 
-当前开发分支为 `Pre-Release`。启动时自动检查云端最新版本及公告，新公告显示一次；托盘菜单也可手动检查。单文件版经用户点击下载后校验签名和 SHA256，退出、替换并重启，保留 `.previous` 备份。旧版本需先手动运行 0.3.7 一次。
+当前开发分支为 `Pre-Release`。启动时自动检查云端最新版本及公告，新公告显示一次；托盘菜单也可手动检查。单文件版经用户点击下载后校验签名和 SHA256，退出、替换并重启，保留 `.previous` 备份。小补丁采用四段版本号，符合条件时可静默替换；首次使用请运行最新完整 EXE。
 
 更新接口为 `/api/releases/latest` 和 `/api/releases/download/文件名`；反馈接口为 `/api/feedback`。反馈由服务器 DeepSeek 分析后交管理员人工批阅，采纳项进入 Pre-Release 待实施队列。客户端只包含更新验签公钥，不包含签名私钥、聊天或分析 API 密钥。改为自己的服务器时需配置自己的发布签名并更换公钥后重新打包。
+
+## 0.3.8.018 与安卓源码
+
+Windows 双人陪伴使用两个独立透明窗口，可分别拖动、缩放、调整大小和记住位置；字幕跟随说话者。另包含直播弹幕、可选本机助手和环境感知、自定义文本 API、设置搜索及画质调整。详见 `docs/windows-client.md`。
+
+安卓源码位于 `android/`，构建说明见 `android/README.md`。先执行 `npm run prepare-ui` 准备本地素材，再配置 JDK / ANDROID_HOME 并执行 `npm run build:android`。构建会生成你自己的本地签名密钥，无法用它覆盖原发布者签名的 APK。仓库不包含服务器；依赖服务端实现的两项桌面整合测试会明确跳过，安卓服务端整合测试未导出；默认 `npm test` 验证共享客户端与桌面单元测试。安卓构建和本地 Java 边界检查均不需要启动模拟器。
+
+自定义 API 使用内置 `prompts/plana.system.md` 与云端协议协作，语音仍需兼容服务；阿罗娜目前共用普拉娜音色。本次客户端导出来自开发提交 `1ba02f5`。

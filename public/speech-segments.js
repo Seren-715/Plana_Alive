@@ -35,16 +35,3 @@ export function speechSegments(answer) {
   if (speech.length !== reply.length) return [{ reply: answer.reply, speech: answer.speech }];
   return speech.map((text, i) => ({ reply: reply[i], speech: text }));
 }
-
-export function speechPause(text) {
-  return /[?？][”’」』）)]*$/u.test(text.trim()) ? 480 : /[…][”’」』）)]*$/u.test(text.trim()) ? 600 : 320;
-}
-
-export function waitForSpeech(ms, signal) {
-  return new Promise((resolve, reject) => {
-    signal.throwIfAborted();
-    const abort = () => { clearTimeout(timer); reject(new DOMException('已取消', 'AbortError')); };
-    const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
-    signal.addEventListener('abort', abort, { once: true });
-  });
-}

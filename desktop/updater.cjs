@@ -2,18 +2,23 @@ const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypt
 const {spawn}=require('node:child_process');
 const PUBLIC_KEY=require('./update-public-key.json').publicKey;
 function compareVersions(a,b){
-  const parse=value=>{if(typeof value!=='string'||!/^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-zA-Z0-9.-]{1,40})?$/.test(value))throw Error('更新版本无效');const [main,...tail]=value.split('-');return {parts:main.split('.').map(Number),pre:tail.join('-')};};
-  const x=parse(a),y=parse(b);for(let i=0;i<3;i++)if(x.parts[i]!==y.parts[i])return Math.sign(x.parts[i]-y.parts[i]);
+  const parse=value=>{if(typeof value!=='string'||!/^\d{1,4}\.\d{1,4}\.\d{1,4}(?:\.\d{3})?(?:-[a-zA-Z0-9.-]{1,40})?$/.test(value))throw Error('更新版本无效');const [main,...tail]=value.split('-');return {parts:main.split('.').map(Number),pre:tail.join('-')};};
+  const x=parse(a),y=parse(b);for(let i=0;i<4;i++)if((x.parts[i]||0)!==(y.parts[i]||0))return Math.sign((x.parts[i]||0)-(y.parts[i]||0));
   if(x.pre===y.pre)return 0;if(!x.pre)return 1;if(!y.pre)return -1;return x.pre.localeCompare(y.pre,undefined,{numeric:true});
 }
-function verifyManifest(envelope,publicKey=PUBLIC_KEY){
+function verifyManifest(envelope,publicKey=PUBLIC_KEY,{allowExpired=false}={}){
   if(!envelope||typeof envelope.payload!=='string'||envelope.payload.length>40000||typeof envelope.signature!=='string'||!crypto.verify(null,Buffer.from(envelope.payload),publicKey,Buffer.from(envelope.signature,'base64')))throw Error('更新信息签名校验失败');
   const data=JSON.parse(Buffer.from(envelope.payload,'base64').toString('utf8'));
-  if(!data||typeof data!=='object'||Array.isArray(data)||data.schema!==1||data.channel!=='Pre-Release'||!Number.isFinite(Date.parse(data.checkedAt))||Math.abs(Date.now()-Date.parse(data.checkedAt))>86400000)throw Error('更新信息无效或已过期');
+  if(!data||typeof data!=='object'||Array.isArray(data)||data.schema!==1||data.channel!=='Pre-Release'||!Number.isFinite(Date.parse(data.checkedAt))||(!allowExpired&&Math.abs(Date.now()-Date.parse(data.checkedAt))>86400000))throw Error('更新信息无效或已过期');
   if(data.version){compareVersions(data.version,'0.0.0');if(!/^[a-f0-9]{64}$/.test(data.sha256)||!Number.isSafeInteger(data.size)||data.size<1000000||data.size>500000000||data.artifact!==`PlanaAlive-${data.version}-Portable.exe`||data.downloadPath!=='/api/releases/download/'+data.artifact)throw Error('更新包信息无效');}
+  if(data.patch)validatePatchMetadata(data.patch);
   for(const value of [data.notes,data.announcement?.title,data.announcement?.body])if(value!==undefined&&(typeof value!=='string'||value.length>6000))throw Error('公告格式无效');
   if(data.announcement&&(typeof data.announcement.id!=='string'||data.announcement.id.length>100||typeof data.announcement.title!=='string'||data.announcement.title.length>120||typeof data.announcement.body!=='string'))throw Error('公告格式无效');
   return data;
+}
+function validatePatchMetadata(patch){
+  if(!patch||typeof patch!=='object'||Array.isArray(patch)||!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(patch.baseVersion)||!new RegExp('^'+patch.baseVersion.replaceAll('.','\\.')+'\\.\\d{3}$').test(patch.version)||compareVersions(patch.version,patch.baseVersion)<=0||patch.artifact!==`PlanaAlive-${patch.version}-Patch.json`||patch.downloadPath!=='/api/releases/download/'+patch.artifact||!Number.isSafeInteger(patch.size)||patch.size<1||patch.size>10000000||!/^[a-f0-9]{64}$/.test(patch.sha256))throw Error('补丁信息无效');
+  return patch;
 }
 async function downloadUpdate({manifest,cloudSession,origin,directory,onProgress=()=>{}}){
   fs.mkdirSync(directory,{recursive:true});const destination=path.join(directory,manifest.artifact),temporary=destination+'.part';
@@ -59,4 +64,23 @@ try {
   const child=spawn(shell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(launch,'utf16le').toString('base64')],{windowsHide:true,stdio:'ignore'});
   return new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(Error('无法启动更新助手')));});
 }
-module.exports={compareVersions,verifyManifest,downloadUpdate,installPortable};
+function restartPortable({target,pid,directory}){
+  if(!path.isAbsolute(target)||path.extname(target).toLowerCase()!=='.exe'||!Number.isInteger(pid))throw Error('重启路径无效');
+  fs.mkdirSync(directory,{recursive:true});
+  const payload=Buffer.from(JSON.stringify({target,pid,log:path.join(directory,'restart.log')})).toString('base64');
+  const script=`$ErrorActionPreference='Stop'
+$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${payload}'))|ConvertFrom-Json
+try{
+  $owner=$null;try{$owner=[Diagnostics.Process]::GetProcessById($p.pid)}catch{}
+  if($owner){$owner.WaitForExit()}
+  $launch=New-Object Diagnostics.ProcessStartInfo;$launch.FileName=$p.target;$launch.WorkingDirectory=[IO.Path]::GetDirectoryName($p.target);$launch.UseShellExecute=$false;$launch.CreateNoWindow=$true
+  [Diagnostics.Process]::Start($launch)|Out-Null
+}catch{[IO.File]::WriteAllText($p.log,$_.Exception.Message)}
+`;
+  const encoded=Buffer.from(script,'utf16le').toString('base64');
+  const launch=`Start-Process -FilePath ([IO.Path]::Combine($PSHOME,'powershell.exe')) -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','${encoded}') -WindowStyle Hidden | Out-Null`;
+  const shell=path.join(process.env.SystemRoot||'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe');
+  const child=spawn(shell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(launch,'utf16le').toString('base64')],{windowsHide:true,stdio:'ignore'});
+  return new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(Error('无法启动补丁重启助手')));});
+}
+module.exports={compareVersions,verifyManifest,validatePatchMetadata,downloadUpdate,installPortable,restartPortable};

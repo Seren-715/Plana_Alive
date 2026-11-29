@@ -3,8 +3,8 @@ const signature = state => JSON.stringify(poseKeys.map(key => state?.[key]));
 
 // Only the studio owning playback runs these timers; OBS receives the resulting state.
 export class ReplyLifetime {
-  constructor({ readState, pose, onError = () => {}, schedule = (fn, delay) => setTimeout(fn, delay), unschedule = timer => clearTimeout(timer) }) {
-    Object.assign(this, { readState, pose, onError, schedule, unschedule });
+  constructor({ readState, pose, timing = () => ({}), onError = () => {}, schedule = (fn, delay) => setTimeout(fn, delay), unschedule = timer => clearTimeout(timer) }) {
+    Object.assign(this, { readState, pose, timing, onError, schedule, unschedule });
     this.waiting = false; this.playing = false; this.epoch = 0;
   }
   cancel() {
@@ -12,7 +12,19 @@ export class ReplyLifetime {
     this.unschedule(this.expressionTimer); this.unschedule(this.subtitleTimer);
     this.waiting = false; this.playing = false;
   }
-  expectAudio() { this.waiting = true; this.unschedule(this.subtitleTimer); }
+  expectAudio() {
+    this.waiting = true;
+    // Do not hold the previous segment on screen throughout slow synthesis.
+    this.expireSubtitle(this.timing().audioTailMs ?? 3000);
+  }
+  textDelay(text) {
+    const maximum = this.timing().silentMaxMs;
+    if (maximum === undefined) return 15000;
+    return Math.min(maximum, Math.max(1800, 1000 + Array.from(text.trim()).length * 90));
+  }
+  refreshSubtitle() {
+    if (!this.playing && !this.waiting) this.expireSubtitle(this.textDelay(this.readState()?.subtitle || ''));
+  }
   observe(previous, next) {
     if (previous && previous.character !== next.character) this.cancel();
     if (previous?.subtitle === next.subtitle) {
@@ -29,7 +41,7 @@ export class ReplyLifetime {
       if (epoch !== this.epoch || signature(this.readState()) !== expected) return;
       this.apply({ emotion: 'neutral', intensity: 0.3, gazeX: 0, gazeY: 0 });
     }, 15000);
-    if (!this.waiting && !this.playing) this.expireSubtitle(15000, next);
+    if (!this.waiting && !this.playing) this.expireSubtitle(this.textDelay(next.subtitle), next);
   }
   audioStarted() {
     this.waiting = false; this.playing = true;
@@ -37,7 +49,7 @@ export class ReplyLifetime {
   }
   audioEnded() {
     this.waiting = false; this.playing = false;
-    this.expireSubtitle(3000);
+    this.expireSubtitle(this.timing().audioTailMs ?? 3000);
   }
   expireSubtitle(delay, current = this.readState()) {
     this.unschedule(this.subtitleTimer);

@@ -14,5 +14,9 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Reflection
     execFileSync(process.execPath,['-e',`require(${JSON.stringify(require.resolve('../updater.cjs'))}).installPortable({...JSON.parse(Buffer.from('${options}','base64').toString()),pid:process.pid}).then(()=>process.exit(0))`],{windowsHide:true});
     const started=Date.now();while(!fs.existsSync(target+'.launched')){if(Date.now()-started>20000)throw Error('Installer did not relaunch: '+(fs.existsSync(path.join(directory,'install.log'))?fs.readFileSync(path.join(directory,'install.log'),'utf8'):'no log'));await new Promise(r=>setTimeout(r,100));}
     assert.deepEqual(fs.readFileSync(target),updated);assert.deepEqual(fs.readFileSync(target+'.previous'),original);
+    fs.rmSync(target+'.launched');
+    const restart=Buffer.from(JSON.stringify({target,directory})).toString('base64');
+    execFileSync(process.execPath,['-e',`require(${JSON.stringify(require.resolve('../updater.cjs'))}).restartPortable({...JSON.parse(Buffer.from('${restart}','base64').toString()),pid:process.pid}).then(()=>process.exit(0))`],{windowsHide:true});
+    const restarted=Date.now();while(!fs.existsSync(target+'.launched')){if(Date.now()-restarted>20000)throw Error('Silent restart did not relaunch');await new Promise(r=>setTimeout(r,100));}
   }finally{fs.rmSync(directory,{recursive:true,force:true});fs.rmSync(compileDir,{recursive:true,force:true});}
 });

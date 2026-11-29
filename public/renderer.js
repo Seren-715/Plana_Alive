@@ -4,13 +4,15 @@ import { SemanticRig } from './emotions.js';
 import { ExpressivePose } from './expressive-pose.js';
 import { SpeechPerformance, closedMouthFor } from './speech-performance.js';
 import { DesktopInteraction } from './desktop-interaction.js';
+import { createAtlasManager, stabilizeClothing, renderDimensions } from './render-quality.js';
 export class PresenterRenderer {
   constructor(canvas, report) {
     this.canvas = canvas;
     this.report = report;
-    this.gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
+    this.gl = canvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
     if (!this.gl) throw new Error('WebGL 不可用，请在支持硬件加速的浏览器打开。');
     const s = window.spine, gl = this.gl;
+    this.renderLimit = Math.min(4096, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
     this.shader = s.webgl.Shader.newTwoColoredTextured(gl);
     this.batcher = new s.webgl.PolygonBatcher(gl);
     this.renderer = new s.webgl.SkeletonRenderer(gl);
@@ -38,7 +40,7 @@ export class PresenterRenderer {
     this.report('正在载入' + meta.name + '…');
     if (!this.cache.has(character)) {
       const s = window.spine;
-      const manager = new s.webgl.AssetManager(this.gl);
+      const manager = createAtlasManager(s, this.gl);
       const atlasPath = `/assets/${meta.file}.atlas`;
       const binaryPath = `/assets/${meta.file}.skel`;
       manager.loadBinary(binaryPath);
@@ -114,7 +116,7 @@ export class PresenterRenderer {
     requestAnimationFrame(this.frame);
     const dt = Math.min((now - this.lastFrame) / 1000, .1);
     this.lastFrame = now;
-    if (!this.active || !this.state || this.gl.isContextLost()) return;
+    if (this.suspended || !this.active || !this.state || this.gl.isContextLost()) return;
     const phaseState = this.performance.sample(this.state, now);
     const interactive = this.desktop.sample(phaseState, this.regions, dt);
     const a = this.active, state = { ...this.expressivePose.sample(interactive, dt), desktopPetHeld: interactive.desktopPetHeld, desktopPetOffset: interactive.desktopPetOffset, desktopLooking: interactive.desktopLooking }, gl = this.gl, canvas = this.canvas;
@@ -135,9 +137,7 @@ export class PresenterRenderer {
       a.speechPhases.push(state.speechPhase); a.speechPhases = a.speechPhases.slice(-8);
       a.lastSpeechPhase = state.speechPhase;
     }
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const width = Math.max(1, Math.round(canvas.clientWidth * dpr));
-    const height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    const { width, height } = renderDimensions(canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio, this.desktop.settings.renderScale, this.renderLimit);
     if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
     gl.viewport(0, 0, width, height);
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -155,6 +155,7 @@ export class PresenterRenderer {
     a.semantic.restore();
     a.mouthSlot.bone.scaleY = a.mouthSlot.bone.data.scaleY;
     a.animation.update(dt); a.animation.apply(a.skeleton);
+    stabilizeClothing(a.skeleton, a.character);
     if (a.touch && this.desktop.enabled) a.touch.y = a.touch.data.y + (state.desktopPetOffset || 0);
     a.semantic.apply(a.skeleton,state,dt);
     // Touch_Eye has axis inversion in the original rig too. These are gentle offsets.
@@ -177,6 +178,7 @@ export class PresenterRenderer {
     const cssWidth = canvas.clientWidth, cssHeight = canvas.clientHeight;
     const toScreen = (x, y) => ({ x: (state.flip ? .5 - (x - cx) / worldWidth : .5 + (x - cx) / worldWidth) * cssWidth, y: (.5 - (y - cy) / worldHeight) * cssHeight });
     const top = toScreen(a.offset.x + a.size.x / 2, a.offset.y + a.size.y);
+    top.x += canvas.offsetLeft;
     const modelHeight = a.size.y / worldHeight * cssHeight, modelWidth = a.size.x / worldWidth * cssWidth;
     this.regions = { model: { x: top.x - modelWidth / 2, y: top.y, width: modelWidth, height: modelHeight },
       head: { x: top.x - modelHeight * .12, y: top.y + modelHeight * .12, width: modelHeight * .24, height: modelHeight * .21 } };
@@ -186,7 +188,7 @@ export class PresenterRenderer {
     this.shader.setUniformi(window.spine.webgl.Shader.SAMPLER, 0);
     this.shader.setUniform4x4f(window.spine.webgl.Shader.MVP_MATRIX, this.matrix.values);
     this.batcher.begin(this.shader);
-    this.renderer.premultipliedAlpha = false;
+    this.renderer.premultipliedAlpha = true;
     this.renderer.draw(this.batcher, a.skeleton);
     this.batcher.end(); this.shader.unbind();
     a.frameCount++;

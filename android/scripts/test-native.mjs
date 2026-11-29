@@ -1,0 +1,11 @@
+import path from 'node:path';
+import fs from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
+const android=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),root=path.dirname(android);
+const sdk=process.env.ANDROID_HOME||path.join(root,'local-data/android-toolchain/sdk');
+const classes=path.join(android,'app/build/manual/classes'),out=path.join(android,'app/build/manual/native-tests');
+fs.mkdirSync(out,{recursive:true});
+const classpath=[classes,path.join(sdk,'platforms/android-35/android.jar')].join(path.delimiter);
+execFileSync('javac',['-encoding','UTF-8','--release','8','-cp',classpath,'-d',out,path.join(android,'test/NativeBoundaryTest.java')],{stdio:'inherit',windowsHide:true});
+execFileSync('java',['-cp',out+path.delimiter+classpath,'cc.plana.alive.NativeBoundaryTest'],{stdio:'inherit',windowsHide:true});

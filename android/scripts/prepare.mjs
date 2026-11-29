@@ -1,0 +1,23 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {catalogFor} from '../../model-data.mjs';
+const android=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),root=path.dirname(android),out=path.join(android,'app/src/main/assets/web');
+fs.mkdirSync(out,{recursive:true});
+for(const name of fs.readdirSync(path.join(android,'web')))fs.copyFileSync(path.join(android,'web',name),path.join(out,name));
+const shared=['renderer.js','render-quality.js','chat-request.js','emotions.js','expressive-pose.js','speech-performance.js','desktop-interaction.js','audio.js','conversation.js','speech-segments.js','chat-protocol.js','desktop-agent.js','reply-lifetime.js'];
+fs.mkdirSync(path.join(out,'shared'),{recursive:true});
+for(const name of shared)fs.copyFileSync(path.join(root,'public',name),path.join(out,'shared',name));
+// Ship only the selected model and interaction lines; exclude server config and data.
+for(const name of ['NP0035_spr.skel','NP0035_spr.atlas','NP0035_spr.png']){
+    fs.mkdirSync(path.join(out,'assets'),{recursive:true});fs.copyFileSync(path.join(root,'public/assets',name),path.join(out,'assets',name));
+}
+fs.mkdirSync(path.join(out,'vendor'),{recursive:true});fs.copyFileSync(path.join(root,'public/vendor/spine-webgl.js'),path.join(out,'vendor/spine-webgl.js'));
+fs.mkdirSync(path.join(out,'voices'),{recursive:true});
+for(let i=1;i<=5;i++){const name=`np0035_work_talk_${i}.ogg`;fs.copyFileSync(path.join(root,'desktop/ui/voices',name),path.join(out,'voices',name));}
+fs.writeFileSync(path.join(out,'catalog.json'),JSON.stringify({plana:catalogFor(path.join(root,'public')).plana}));
+fs.copyFileSync(path.join(root,'desktop/update-public-key.json'),path.join(out,'update-public-key.json'));
+console.log('Android model, client modules and interaction voices prepared.');
+
+fs.copyFileSync(path.join(root,'desktop/ui/proactive-controller.js'),path.join(out,'shared/proactive-controller.js'));
+fs.writeFileSync(path.join(out,'shared/plana-prompt.json'),JSON.stringify({systemPrompt:fs.readFileSync(path.join(root,'prompts/plana.system.md'),'utf8').trim()}));

@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ReplyLifetime } from '../public/reply-lifetime.js';
 
-function fixture() {
+function fixture(timing) {
   let now = 0, id = 0, state = { character: 'plana', emotion: 'neutral', intensity: .3, subtitle: '' };
   const timers = new Map(), patches = [];
   const update = value => { const next = { ...state, ...value }; lifetime.observe(state, next); state = next; };
-  const lifetime = new ReplyLifetime({ readState: () => state, pose: value => { patches.push(value); update(value); },
+  const lifetime = new ReplyLifetime({ readState: () => state, timing, pose: value => { patches.push(value); update(value); },
     schedule: (fn, delay) => { timers.set(++id, { at: now + delay, fn }); return id; }, unschedule: id => timers.delete(id) });
   const tick = ms => {
     const end = now + ms;
@@ -54,4 +54,38 @@ test('audio failure clears pending subtitles and a character switch cancels reco
   f.lifetime.audioEnded(); f.tick(3000); assert.equal(f.state().subtitle, '');
   f.update({ character: 'arona', emotion: 'sad', subtitle: '' });
   f.tick(20000); assert.equal(f.state().emotion, 'sad');
+});
+
+test('desktop short text expires early while long text respects the configured maximum', () => {
+  const f = fixture(() => ({ silentMaxMs: 6000, audioTailMs: 800 }));
+  f.update({ subtitle: '老师，收到。' });
+  f.tick(1799); assert.notEqual(f.state().subtitle, '');
+  f.tick(1); assert.equal(f.state().subtitle, '');
+  f.update({ subtitle: '长回复'.repeat(100) });
+  f.tick(5999); assert.notEqual(f.state().subtitle, '');
+  f.tick(1); assert.equal(f.state().subtitle, '');
+});
+
+test('desktop audio keeps the current line, then hides after 800ms even if the next synthesis is slow', () => {
+  const f = fixture(() => ({ silentMaxMs: 6000, audioTailMs: 800 }));
+  f.lifetime.expectAudio(); f.update({ subtitle: '第一句' }); f.lifetime.audioStarted();
+  f.tick(30000); assert.equal(f.state().subtitle, '第一句');
+  f.lifetime.audioEnded(); f.tick(300); f.lifetime.expectAudio();
+  f.tick(799); assert.equal(f.state().subtitle, '第一句');
+  f.tick(1); assert.equal(f.state().subtitle, '');
+  f.lifetime.audioStarted(); f.update({ subtitle: '第二句' });
+  f.tick(6000); assert.equal(f.state().subtitle, '第二句');
+  f.lifetime.audioEnded(); f.tick(800); assert.equal(f.state().subtitle, '');
+});
+
+test('a repeated silent line can be refreshed and settings can shorten audio tail to zero', () => {
+  let audioTailMs = 800;
+  const f = fixture(() => ({ silentMaxMs: 2000, audioTailMs }));
+  f.update({ subtitle: '相同文字' }); f.tick(1000);
+  f.lifetime.cancel(); f.lifetime.audioEnded();
+  f.update({ subtitle: '相同文字' }); f.lifetime.refreshSubtitle();
+  f.tick(1799); assert.equal(f.state().subtitle, '相同文字');
+  f.tick(1); assert.equal(f.state().subtitle, '');
+  f.lifetime.expectAudio(); f.update({ subtitle: '语音' }); f.lifetime.audioStarted();
+  audioTailMs = 0; f.lifetime.audioEnded(); f.tick(0); assert.equal(f.state().subtitle, '');
 });
