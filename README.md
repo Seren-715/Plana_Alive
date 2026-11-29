@@ -1,80 +1,129 @@
-# PLANA ALIVE · Windows / Android 客户端
+<div align="center">
 
-普拉娜桌面客户端源码，Windows 当前版本 **0.3.8.018**，Android 测试版 **0.2.1**。使用 Electron 和 Spine 3.8 角色渲染，支持透明桌面角色、拖动与锁定、点击穿透、鼠标跟随、摸头互动、精简输入框、角色字幕气泡，以及通过云端服务进行文字聊天与语音播放。
+# PLANA ALIVE
 
-## 环境与资源
+### 让普拉娜走进你的日常
 
-- Windows 10/11 x64；Node.js 22.13 或更新版本和 npm。
-- 使用你自己合法获取的原壁纸资源。模型、原始语音、第三方 Spine 运行库不包含在此仓库中，也不应随意重新分发。
-- 设置 `PLANA_WALLPAPER_DIR` 指向包含 `assets/` 和 `lib/` 的原壁纸根目录。准备脚本会将所需文件复制到被 Git 忽略的本地目录。
+桌面陪伴 · 语音对话 · 双人互动 · 直播弹幕
 
-需要的资源：`lib/spine-webgl.js`；`assets/NP0035_spr.{skel,atlas,png}`、`assets/arona_spr.{skel,atlas,png}`；`assets/audio/NP0035/np0035_work_talk_1.ogg` 至 `np0035_work_talk_5.ogg`。
+![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square)
+![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square)
+![Desktop version](https://img.shields.io/badge/Windows-v0.3.8.018-8B7CF8?style=flat-square)
+![Android version](https://img.shields.io/badge/Android-v0.2.1-67C9C1?style=flat-square)
 
-## 开发与打包
+[功能介绍](#功能介绍) · [开始使用](#开始使用) · [开发指南](#开发指南) · [更新与反馈](#更新与反馈)
 
-在项目根目录使用 PowerShell：
+</div>
+
+---
+
+**PLANA ALIVE** 是一个面向 Windows 与 Android 的 AI 角色陪伴项目。普拉娜可以在桌面上与你聊天、逐句回应并播放语音，通过表情、嘴型和动作表达当前情绪。
+
+你可以把她放在屏幕一角，调整成喜欢的大小；也可以开启阿罗娜的独立窗口，让两人一起陪伴工作、学习或直播。
+
+## 功能介绍
+
+| 功能 | 体验 |
+| :--- | :--- |
+| **语音对话** | 回复按句显示和播放，字幕与嘴型配合语音推进。 |
+| **角色表现** | 根据语境调整表情、光环、嘴型和动作，支持鼠标跟随与摸头互动。 |
+| **双人陪伴** | Windows 上普拉娜与阿罗娜各用独立透明窗口，可分别拖动、缩放并保存布局。 |
+| **随机闲聊** | 可选两人主动接话；手动对话与直播优先，连续未获回应后安静等待。 |
+| **直播模式** | Windows 支持哔哩哔哩直播弹幕抽样回复，可选择允许读取画面。 |
+| **本机助手** | 可选基础查询与操作能力；Windows 与 Android 按各自平台提供支持。 |
+| **主动陪伴** | 可选环境感知和主动问话，支持频率、冷却与暂停设置。 |
+| **自定义 API** | 可切换自己的文本 API、模型与 Key，语音沿用兼容云端服务。 |
+| **个性化设置** | 调整窗口、角色大小、字幕、画质和互动方式；Windows 设置支持搜索。 |
+| **更新与反馈** | 检查版本与公告，提交使用反馈，符合条件的小补丁可静默安装。 |
+
+> 两个平台的能力有所不同：双人窗口、直播模式和 EXE 补丁更新属于 Windows 功能。阿罗娜目前共用普拉娜音色。
+
+## 开始使用
+
+### Windows
+
+使用打包后的 **`PlanaAlive-0.3.8.018-Portable.exe`**，双击运行即可。
+
+1. 右键角色或托盘图标，打开消息与设置面板。
+2. 靠近角色调出输入框，输入文字后按回车发送。
+3. 在“双人陪伴”中开启阿罗娜，分别调整两人的位置和大小。
+4. 按需开启本机助手、主动陪伴或直播模式。
+
+角色布局和偏好会自动保存。详细操作见 [Windows 使用说明](docs/windows-client.md)。
+
+### Android
+
+安卓测试版支持 **Android 8.0 及以上**，提供应用内对话、悬浮角色、语音播放、日志上传及可选手机助手。
+
+悬浮显示、通知及环境感知按功能需要申请系统权限。安装和构建说明见 [Android 使用说明](android/README.md)。
+
+## 开发指南
+
+本仓库提供 Windows 与 Android 客户端源码。聊天、语音、反馈与更新需要兼容的云端服务。
+
+### 环境要求
+
+| 目标 | 环境 |
+| :--- | :--- |
+| Windows 开发 | Windows 10/11 x64、Node.js 22.13+、npm |
+| Android 构建 | Node.js、JDK 17+、Android SDK Platform 35、Build Tools 35.0.0 |
+
+在已配置运行环境的项目中执行：
 
 ```powershell
-$env:PLANA_WALLPAPER_DIR = 'D:\your-wallpaper-directory'
+# 安装桌面依赖
 npm run setup
+
+# 准备客户端并启动
 npm run prepare-ui
 npm start
-```
 
-构建可直接运行的单文件 EXE：
-
-```powershell
+# 构建 Windows 单文件 EXE
 npm run build
-```
 
-产物：`desktop/release/0.3.8/portable/PlanaAlive-0.3.8.018-Portable.exe`。单文件版启动时会将运行组件解压到临时目录；用户设置独立保存在 Windows 用户应用数据目录。此仓库只提交源码，不提交运行库、依赖或构建产物。
-
-## 云端服务
-
-客户端入口在 `desktop/main.cjs`，其中 `CLOUD` 为服务地址。修改该地址后重新构建即可连接自己的兼容服务。这个仓库只包含客户端，运行聊天和语音需要可用的云端接口；服务端、数据库、管理面板和部署凭据不在此仓库内。
-
-客户端使用 `/api/catalog`、`/api/state`、`/api/events`、`/api/control`、`/api/action`、`/api/inference/config`、`/api/chat`、`/api/tts` 以及 `/api/diagnostics/hardware`。聊天 API 密钥由服务器保存，不打包进客户端。
-
-配置统计仅包含客户端版本、操作系统与架构、CPU 型号与核心数、内存容量和 GPU 名称；字段白名单见 `desktop/hardware.cjs`。不采集电脑名称、地区、用户名或硬件序列号。
-
-## 目录
-
-- `desktop/`：Electron 入口、IPC、窗口交互、消息与设置界面、构建脚本。
-- `public/`：客户端复用的角色渲染、动画、音频及对话逻辑；其中部分页面控件由云端工作室复用。
-- `model-data.mjs`：模型元数据读取，供渲染测试使用。
-- `test/`、`desktop/test/`：对话、口型、音频、窗口与设置等测试。
-
-## 验证
-
-先准备资源，再运行：
-
-```powershell
+# 运行客户端测试
 npm test
 ```
 
-`desktop/scripts/smoke-startup.cjs` 使用隐藏的 Electron 窗口验证启动错误提示和恢复，不连接生产云端：
+Windows 构建产物位于 `desktop/release/0.3.8/portable/`。安卓构建步骤见 [android/README.md](android/README.md)。
 
-```powershell
-Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
-& ./desktop/node_modules/electron/dist/electron.exe ./desktop/scripts/smoke-startup.cjs --disable-gpu
+### 项目结构
+
+```text
+PLANA ALIVE
+├── desktop/       Windows 窗口、设置、互动与构建
+├── android/       Android 应用、悬浮服务与手机交互
+├── public/        共享渲染、音频、字幕和对话逻辑
+├── prompts/       内置角色提示词
+├── docs/          功能说明与接口文档
+└── test/          共享客户端测试
 ```
 
-`desktop/scripts/smoke.cjs` 是需要兼容云端服务的集成测试，会产生测试请求并以静音窗口运行。首次构建 Electron 时需要网络下载构建依赖。
+<details>
+<summary><strong>云端对接与测试说明</strong></summary>
 
-## 授权
+Windows 服务入口配置位于 `desktop/main.cjs` 的 `CLOUD` 常量；自定义文本 API 也可在软件设置中配置。自己的文本接口仍需配合兼容云端完成语音与协议处理。
 
-仓库暂未授予开源许可证（`UNLICENSED`）。角色素材及第三方运行库的权利归各自权利人；公开源码不代表取得这些素材的再分发授权。
+客户端使用状态与事件、聊天、TTS、反馈和更新接口。协议说明见 [对话协议](docs/chat-protocol.md)，本机能力见 [桌面助手说明](docs/desktop-agent.md)。
 
-## Pre-Release 更新与反馈
+`npm test` 检查共享客户端与桌面单元测试；其中两项需要完整服务端的整合测试在此仓库明确跳过。部分 Electron 集成检查需要完成本地环境配置，连接实际云端的检查会产生服务请求。
 
-当前开发分支为 `Pre-Release`。启动时自动检查云端最新版本及公告，新公告显示一次；托盘菜单也可手动检查。单文件版经用户点击下载后校验签名和 SHA256，退出、替换并重启，保留 `.previous` 备份。小补丁采用四段版本号，符合条件时可静默替换；首次使用请运行最新完整 EXE。
+</details>
 
-更新接口为 `/api/releases/latest` 和 `/api/releases/download/文件名`；反馈接口为 `/api/feedback`。反馈由服务器 DeepSeek 分析后交管理员人工批阅，采纳项进入 Pre-Release 待实施队列。客户端只包含更新验签公钥，不包含签名私钥、聊天或分析 API 密钥。改为自己的服务器时需配置自己的发布签名并更换公钥后重新打包。
+## 更新与反馈
 
-## 0.3.8.018 与安卓源码
+- **`main`**：同步当前客户端源码，便于浏览和获取。
+- **`Pre-Release`**：持续迭代和功能更新。
+- **版本规则**：如 `0.3.8.018`，末尾三位表示小补丁序号。
+- **客户端更新**：启动时检查版本与公告；更新包验证签名和 SHA256，符合条件的小补丁静默安装。
+- **反馈流程**：软件内提交 → 云端分析与总结 → 管理员审核 → 采纳项进入更新队列。
 
-Windows 双人陪伴使用两个独立透明窗口，可分别拖动、缩放、调整大小和记住位置；字幕跟随说话者。另包含直播弹幕、可选本机助手和环境感知、自定义文本 API、设置搜索及画质调整。详见 `docs/windows-client.md`。
+目前尚未授予开源许可证（`UNLICENSED`）。
 
-安卓源码位于 `android/`，构建说明见 `android/README.md`。先执行 `npm run prepare-ui` 准备本地素材，再配置 JDK / ANDROID_HOME 并执行 `npm run build:android`。构建会生成你自己的本地签名密钥，无法用它覆盖原发布者签名的 APK。仓库不包含服务器；依赖服务端实现的两项桌面整合测试会明确跳过，安卓服务端整合测试未导出；默认 `npm test` 验证共享客户端与桌面单元测试。安卓构建和本地 Java 边界检查均不需要启动模拟器。
+---
 
-自定义 API 使用内置 `prompts/plana.system.md` 与云端协议协作，语音仍需兼容服务；阿罗娜目前共用普拉娜音色。本次客户端导出来自开发提交 `1ba02f5`。
+<div align="center">
+
+**老师，今天也请多关照。**
+
+</div>
