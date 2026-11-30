@@ -20,5 +20,5 @@
     "node": ">=22.13.0"
   },
   "patchVersion": "0.3.8.020",
-  "nativeVersion": "0.4.0-alpha.3"
+  "nativeVersion": "0.4.0-alpha.4"
 }

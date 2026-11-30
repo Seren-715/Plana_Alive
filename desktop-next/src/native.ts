@@ -14,7 +14,7 @@ export async function request(route:string,body?:unknown,signal?:AbortSignal):Pr
   catch(error){if(signal?.aborted)throw new DOMException('已取消','AbortError');throw error instanceof Error?error:new Error(String(error));}
   finally{signal?.removeEventListener('abort',cancel);}
 }
-export const initialize=()=>native?invoke<{settings:Settings;version:string;cloud:string}>('initialize'):Promise.resolve({settings:defaultSettings,version:'0.4.0-alpha.3',cloud:''});
+export const initialize=()=>native?invoke<{settings:Settings;version:string;cloud:string}>('initialize'):Promise.resolve({settings:defaultSettings,version:'0.4.0-alpha.4',cloud:''});
 export const saveSettings=(patch:Partial<Settings>)=>invoke<Settings>('save_settings',{patch});
 export const importSettings=()=>invoke<Settings>('import_settings');
 export const showCharacter=(visible:boolean)=>invoke('character_window',{visible});
@@ -48,3 +48,5 @@ export const saveVision=(patch:Record<string,string>)=>invoke<ProviderConfig>('s
 export const captureWindow=()=>invoke<any>('capture_window');
 
 export const desktopPresence=()=>invoke<any>('desktop_presence');
+
+export const characterViewport=()=>invoke<{x:number;y:number;width:number;height:number}>('character_viewport');

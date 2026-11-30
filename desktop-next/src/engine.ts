@@ -51,7 +51,7 @@ export class ChatEngine{
   }
   history(){return this.conversation?.histories?.plana?.slice(-20)||[];}
   diagnostic(event:string,details:any){this.events.push({time:Date.now(),event,details:{...(typeof details.name==='string'?{source:details.name}:{}),...(typeof details.ok==='boolean'?{status:details.ok?200:500}:{})}});this.events=this.events.slice(-120);}
-  diagnostics(){return JSON.stringify({appVersion:'0.4.0-alpha.3',events:this.events});}
+  diagnostics(){return JSON.stringify({appVersion:'0.4.0-alpha.4',events:this.events});}
   approve(title:string,target:string,signal:AbortSignal):Promise<boolean>{
     return new Promise(resolve=>{const abort=()=>finish(false);const finish=(allowed:boolean)=>{signal.removeEventListener('abort',abort);this.update({approval:undefined});resolve(allowed);};signal.addEventListener('abort',abort,{once:true});if(signal.aborted){finish(false);return;}this.update({approval:{title,target,resolve:finish}});void emit('panel-attention',{});});
   }

@@ -8,7 +8,7 @@
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square)
-![Desktop version](https://img.shields.io/badge/Windows-v0.4.0--alpha.3-8B7CF8?style=flat-square)
+![Desktop version](https://img.shields.io/badge/Windows-v0.4.0--alpha.4-8B7CF8?style=flat-square)
 ![Android version](https://img.shields.io/badge/Android-v0.2.1-67C9C1?style=flat-square)
 
 [功能介绍](#功能介绍) · [开始使用](#开始使用) · [开发指南](#开发指南) · [更新与反馈](#更新与反馈)
@@ -44,7 +44,7 @@
 
 新版 Windows 预览采用 **Rust + Tauri 2 + React**，提供通透玻璃界面、独立角色窗口、视觉描述、直播姬弹幕文本读取和可视化更新。开发与构建见 [新版 Windows 指南](desktop-next/README.md)。旧版 Electron 客户端继续保留。
 
-使用打包后的 **`PlanaAlive-0.4.0-alpha.3.exe`**，双击运行即可。
+使用打包后的 **`PlanaAlive-0.4.0-alpha.4.exe`**，双击运行即可。
 
 1. 右键角色或托盘图标，打开消息与设置面板。
 2. 靠近角色调出输入框，输入文字后按回车发送。

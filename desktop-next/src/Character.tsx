@@ -1,11 +1,14 @@
 import {useEffect,useRef,useState} from 'react';
+import {placeComposer,type Bounds} from './composer-layout';
 import {ArrowUp,LoaderCircle,Settings2,X} from 'lucide-react';
-import {initialize,on,request,emit,characterChat,showPanel,quitApp,getCurrentWindow,defaultSettings,characterBubble,type Settings} from './native';
+import {initialize,on,request,emit,characterChat,showPanel,quitApp,getCurrentWindow,defaultSettings,characterBubble,characterViewport,type Settings} from './native';
 
 type ChatStatus={ready:boolean;busy:boolean;status:string;error:string};
 export function Character(){
   const canvas=useRef<HTMLCanvasElement>(null);
   const input=useRef<HTMLInputElement>(null);
+  const composer=useRef<HTMLFormElement>(null);
+  const [layout,setLayout]=useState(()=>placeComposer({x:0,y:0,width:innerWidth,height:innerHeight},null,340,52));
   const nearRef=useRef(false);
   const receiptTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const pendingId=useRef('');
@@ -76,15 +79,22 @@ export function Character(){
     const tap=(event:PointerEvent)=>{tapStart=Date.now();tapX=event.clientX;tapY=event.clientY;};
     const end=(event?:Event)=>{if(petting){petting=false;renderer?.desktop.pet('end');return;}if(event instanceof PointerEvent&&event.type==='pointerup'&&Date.now()-tapStart<350&&Math.hypot(event.clientX-tapX,event.clientY-tapY)<6&&!(event.target as Element).closest('[data-character-ui]')&&profile?.touchVoice&&!profile.clickThrough)void emit('character-touch',{});};
     let syncing=false;
+    const positionComposer=(view:Bounds)=>{
+      let model=null;try{model=JSON.parse(canvas.current?.dataset.modelRect||'null');}catch{}
+      const next=placeComposer(view,model,profile?.dialogWidth??340,composer.current?.offsetHeight||52,profile?.dialogX??0,profile?.dialogY??12);
+      if(!disposed)setLayout(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);
+    };
+    const resize=()=>positionComposer({x:0,y:0,width:innerWidth,height:innerHeight});
+    window.addEventListener('resize',resize);
     const geometry=setInterval(async()=>{
       if(syncing||disposed)return;
       syncing=true;if(idleAt&&Date.now()-idleAt>=6500){idleAt=0;idle={};refresh();}
-      try{await characterBubble(profile?.subtitlesEnabled?state?.subtitle||'':'',JSON.parse(canvas.current?.dataset.modelRect||'null'),JSON.parse(canvas.current?.dataset.headRect||'null'));}
+      try{positionComposer(await characterViewport());await characterBubble(profile?.subtitlesEnabled?state?.subtitle||'':'',JSON.parse(canvas.current?.dataset.modelRect||'null'),JSON.parse(canvas.current?.dataset.headRect||'null'));}
       catch(e){console.warn('字幕定位失败',e);}finally{syncing=false;}
     },250);
     window.addEventListener('pointermove',pointer);document.documentElement.addEventListener('pointerleave',leave);
     window.addEventListener('pointerdown',tap);window.addEventListener('pointerdown',drag);window.addEventListener('pointerup',end);window.addEventListener('pointercancel',end);window.addEventListener('blur',end);window.addEventListener('blur',leave);
-    return()=>{disposed=true;clearInterval(geometry);clearTimeout(receiptTimer.current);off.forEach(fn=>fn());window.removeEventListener('pointermove',pointer);document.documentElement.removeEventListener('pointerleave',leave);window.removeEventListener('pointerdown',tap);window.removeEventListener('pointerdown',drag);window.removeEventListener('pointerup',end);window.removeEventListener('pointercancel',end);window.removeEventListener('blur',end);window.removeEventListener('blur',leave);};
+    return()=>{disposed=true;window.removeEventListener('resize',resize);clearInterval(geometry);clearTimeout(receiptTimer.current);off.forEach(fn=>fn());window.removeEventListener('pointermove',pointer);document.documentElement.removeEventListener('pointerleave',leave);window.removeEventListener('pointerdown',tap);window.removeEventListener('pointerdown',drag);window.removeEventListener('pointerup',end);window.removeEventListener('pointercancel',end);window.removeEventListener('blur',end);window.removeEventListener('blur',leave);};
   },[]);
 
   const canCompose=settings.hoverDialog&&!settings.clickThrough;
@@ -98,7 +108,7 @@ export function Character(){
   return <div className={`character-surface ${settings.transitionsEnabled?'':'reduce-motion'}`} onContextMenu={event=>{event.preventDefault();setMenu({x:Math.max(8,Math.min(event.clientX,innerWidth-164)),y:Math.max(8,Math.min(event.clientY,innerHeight-142))});}}>
     <canvas ref={canvas} aria-label="普拉娜桌面角色"/>
     {error&&<div className="character-loading">{error}</div>}
-    {visible&&<form className="character-composer" style={{width:Math.min(settings.dialogWidth,innerWidth-24),left:`calc(50% + ${settings.dialogX}px)`,right:"auto",translate:"-50% 0",bottom:Math.max(4,settings.dialogY),fontSize:settings.dialogFontSize}} data-character-ui onSubmit={e=>{e.preventDefault();void send();}}>
+    {visible&&<form className="character-composer" ref={composer} style={{...layout,fontSize:settings.dialogFontSize}} data-character-ui onSubmit={e=>{e.preventDefault();void send();}}>
       <input ref={input} aria-label="与普拉娜说话" value={text} maxLength={2000} placeholder="老师，我在听。" onChange={e=>setText(e.target.value)} onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)} onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();setCollapsed(true);setFocused(false);input.current?.blur();}if(e.key==='Enter'&&e.nativeEvent.isComposing)e.preventDefault();}}/>
       <button type="submit" aria-label="发送消息" disabled={!text.trim()||!chat.ready}><ArrowUp size={17}/></button>
     </form>}

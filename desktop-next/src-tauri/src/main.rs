@@ -316,6 +316,20 @@ fn bubble_height(window: WebviewWindow, state: State<Runtime>, height: f64) -> R
     Ok(())
 }
 #[tauri::command]
+fn character_viewport(window: WebviewWindow)->Result<Value,String>{
+    if window.label()!="character" {return Err("来源窗口无效".into())}
+    let scale=window.scale_factor().map_err(|e|e.to_string())?;
+    let origin=window.inner_position().map_err(|e|e.to_string())?;
+    let size=window.inner_size().map_err(|e|e.to_string())?;
+    let monitor=window.current_monitor().map_err(|e|e.to_string())?.ok_or("无法获取屏幕")?;
+    let area=monitor.work_area();
+    let left=(origin.x as f64).max(area.position.x as f64);
+    let top=(origin.y as f64).max(area.position.y as f64);
+    let right=(origin.x as f64+size.width as f64).min(area.position.x as f64+area.size.width as f64);
+    let bottom=(origin.y as f64+size.height as f64).min(area.position.y as f64+area.size.height as f64);
+    Ok(json!({"x":(left-origin.x as f64)/scale,"y":(top-origin.y as f64)/scale,"width":(right-left).max(1.)/scale,"height":(bottom-top).max(1.)/scale}))
+}
+#[tauri::command]
 async fn character_bubble(
     app: tauri::AppHandle,
     window: WebviewWindow,
@@ -803,6 +817,7 @@ fn main() {
             character_window,
             character_chat,
             character_bubble,
+            character_viewport,
             bubble_ready,
             bubble_height,
             show_panel,
