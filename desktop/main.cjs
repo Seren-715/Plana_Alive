@@ -2,8 +2,8 @@ const { app, BrowserWindow, Menu, Tray, nativeImage, ipcMain, session, globalSho
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { characterProfile, characterPatch, defaults, validateSettings, visibleBounds, restoreSettings, loginItemSettings } = require('./settings.cjs');
-const { contains, quickBounds, statusBounds, bubbleBounds, validGeometry } = require('./geometry.cjs');
+const { defaults, validateSettings, visibleBounds, restoreSettings, loginItemSettings } = require('./settings.cjs');
+const { roundedWindowShape, contains, quickBounds, statusBounds, bubbleBounds, validGeometry } = require('./geometry.cjs');
 const { compareVersions, verifyManifest, downloadUpdate, installPortable, restartPortable } = require('./updater.cjs');
 const {stagePatch}=require('./patch-runtime.cjs');
 const { uploadHardware } = require('./hardware.cjs');
@@ -11,7 +11,7 @@ const { createDesktopAgent } = require('./ui/native-agent.js');
 const { createForegroundMonitor, createProactiveController } = require('./ui/awareness.js');
 const { readWindowText } = require('./ui/window-text.js');
 const { createApiStore, createChatRouter } = require('./ui/custom-api.js');
-const {createLiveRoom}=require('./live-room.cjs');
+const {createLiveRoom}=require('./ui/live-room.js');
 const liveRoom=createLiveRoom({BrowserWindow});
 let apiStore, routeText;
 function withEnvironment(body) {
@@ -29,14 +29,10 @@ const desktopAgent = createDesktopAgent({ app, shell, enabled: () => Boolean(set
 const CLOUD = 'http://8.156.38.132';
 const DISPLAY = 'plana://desktop/display';
 protocol.registerSchemesAsPrivileged([{ scheme: 'plana', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
-let aronaDisplay, bubbleOwner, composerRole = 'plana';
-const characterGeometry = new Map();
-const characterWindows = () => [display, aronaDisplay].filter(w => w && !w.isDestroyed());
-const roleOf = w => w === aronaDisplay ? 'arona' : 'plana';
-const sourceDisplay = event => event.senderFrame?.url === DISPLAY ? characterWindows().find(w => w.webContents === event.sender) : undefined;
-let pointerTimer, quickMode = false, lastNear = 0, lastTap = 0;
+let modelGeometry, pointerTimer, quickMode = false, lastNear = 0, lastTap = 0;
 let quickCollapsed = false, quickBusy = false, quickAway = false, quickFinishedAt = 0, activityText = '正在发送…';
 let bubble, bubbleText = '', bubbleHeight = 80, bubbleTimer, bubblePayload = '';
+let panelGlass = false;
 let display, panel, tray, cloudSession, settings, settingsFile, quitting = false, drag, saveTimer, controlTail = Promise.resolve(), configurationTail = Promise.resolve();
 let checkingUpdate=false, installingUpdate=false;
 let patchRestartTimer;
@@ -88,7 +84,7 @@ const bubbleURL = pathToFileURL(path.join(__dirname, 'ui/bubble.html')).href;
 app.setAppUserModelId('PLANA.ALIVE.Desktop');
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (display) { transitionCharacter(true); openPanel('chat'); } });
+  app.on('second-instance', () => { if (display) { display.show(); openPanel('chat'); } });
   app.whenReady().then(boot).catch(error => { dialog.showErrorBox('普拉娜启动失败', error.message); app.quit(); });
 }
 function log(message) { try { fs.appendFileSync(path.join(app.getPath('userData'), 'client.log'), `${new Date().toISOString()} ${message}\n`); } catch {} }
@@ -98,8 +94,8 @@ function save() {
   }, 250);
 }
 function notifySettings() {
-  if (panel && !panel.isDestroyed()) panel.webContents.send('panel:settings', { ...settings, shortcuts, awarenessPausedUntil: proactive.pausedUntil });
-  for (const window of characterWindows()) window.webContents.send('display:settings', characterProfile(settings, roleOf(window)));
+  if (panel && !panel.isDestroyed()) panel.webContents.send('panel:settings', { ...settings, nativeGlass: panelGlass, shortcuts, awarenessPausedUntil: proactive.pausedUntil });
+  if (display && !display.isDestroyed()) display.webContents.send('display:settings', { ...settings, fixedCharacter: 'plana' });
 }
 function configure(patch) {
   const result = configurationTail.then(() => applySettings(patch));
@@ -112,14 +108,10 @@ async function applySettings(patch) {
   syncAwareness();
   drag = null;
   if ('width' in patch || 'height' in patch) display.setSize(settings.width, settings.height);
-  syncCompanionWindow();
-  if (aronaDisplay && ('aronaWidth' in patch || 'aronaHeight' in patch)) aronaDisplay.setSize(settings.aronaWidth, settings.aronaHeight);
-  for (const window of characterWindows()) {
-    window.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver');
-    window.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
-    window.setBackgroundColor(settings.clickThrough ? '#00000000' : '#00000001');
-    window.setMovable(!settings.windowLocked);
-  }
+  display.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver');
+  display.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
+  display.setBackgroundColor(settings.clickThrough ? '#00000000' : '#00000001');
+  display.setMovable(!settings.windowLocked);
   panel?.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver');
   bubble?.setAlwaysOnTop(settings.bubbleAlwaysOnTop, 'screen-saver', 1);
   if (!quickMode && ('panelWidth' in patch || 'panelHeight' in patch)) panel?.setSize(Math.round(settings.panelWidth), Math.round(settings.panelHeight));
@@ -127,13 +119,13 @@ async function applySettings(patch) {
   save(); updateTray(); notifySettings();
   if ('zoom' in patch || 'x' in patch || 'y' in patch) cloudRequest('/api/control', { zoom: settings.zoom, x: settings.x, y: settings.y }, AbortSignal.timeout(5000)).catch(e => log('layout sync deferred: ' + e.message));
   notifyAwareness();
-  return { ...settings, shortcuts };
+  return { ...settings, nativeGlass: panelGlass, shortcuts };
 }
 function report(error) { log(error.message); dialog.showMessageBox({ type: 'error', title: '普拉娜', message: error.message }); }
-function openPanel(tab = 'chat', character = 'plana') {
-  composerRole = character;
+function openPanel(tab = 'chat') {
   if (!panel) createPanel();
   quickMode = false;
+  syncPanelSurface();
   quickCollapsed = false;
   panel.setResizable(true);
   panel.setFocusable(true); panel.setIgnoreMouseEvents(false);
@@ -142,14 +134,12 @@ function openPanel(tab = 'chat', character = 'plana') {
   const bounds = panel.getBounds();
   panel.setPosition(Math.max(area.x, Math.min(bounds.x, area.x + area.width - bounds.width)), Math.max(area.y, Math.min(bounds.y, area.y + area.height - bounds.height)));
   const show = () => { panel.webContents.send('panel:tab', tab); panel.show(); panel.focus(); };
-  panel.webContents.send('panel:mode', { quick: false, character: composerRole });
+  panel.webContents.send('panel:mode', { quick: false });
   if (panel.webContents.isLoading()) panel.webContents.once('did-finish-load', show); else show();
 }
-function menuTemplate(character = 'plana') {
-  const profile = characterProfile(settings, character);
-  const layout = patch => configure(characterPatch(character, patch)).catch(report);
+function menuTemplate() {
   return [
-    { label: character === 'arona' ? '向阿罗娜发送消息…' : '向普拉娜发送消息…', click: () => openPanel('chat', character) },
+    { label: '向普拉娜发送消息…', click: () => openPanel('chat') },
     { label: '问题反馈与建议…', click: () => { openPanel('settings'); panel.webContents.send('panel:feedback'); } },
     { label: '窗口与角色设置…', click: () => openPanel('settings') },
     { label: Date.now() < proactive.pausedUntil ? '恢复环境感知与主动问话' : '暂停感知与主动问话 30 分钟', enabled: Boolean(settings.awarenessEnabled), click: () => {
@@ -161,9 +151,9 @@ function menuTemplate(character = 'plana') {
     { label: '锁定窗口位置', type: 'checkbox', checked: settings.windowLocked, click: item => configure({ windowLocked: item.checked }).catch(report) },
     { label: '靠近角色显示对话框', type: 'checkbox', checked: settings.hoverDialog, click: item => configure({ hoverDialog: item.checked }).catch(report) },
     { label: `点击穿透${shortcuts.clickThrough ? '（' + shortcuts.clickThrough + ' 切换）' : '（托盘菜单恢复）'}`, type: 'checkbox', checked: settings.clickThrough, click: item => configure({ clickThrough: item.checked }).catch(report) },
-    { label: '窗口大小', submenu: [ [300, 460, '小'], [420, 640, '中'], [560, 840, '大'] ].map(([width, height, label]) => ({ label: `${label} · ${width} × ${height}`, click: () => layout({ width, height }) })) },
-    { label: '角色缩放', submenu: [.75, 1, 1.25, 1.5, 2].map(zoom => ({ label: `${Math.round(zoom * 100)}%`, type: 'radio', checked: profile.zoom === zoom, click: () => layout({ zoom }) })) },
-    { label: '重置角色位置与缩放', click: () => layout({ zoom: 1, x: 0, y: 0 }) },
+    { label: '窗口大小', submenu: [ [300, 460, '小'], [420, 640, '中'], [560, 840, '大'] ].map(([width, height, label]) => ({ label: `${label} · ${width} × ${height}`, click: () => configure({ width, height }).catch(report) })) },
+    { label: '角色缩放', submenu: [.75, 1, 1.25, 1.5, 2].map(zoom => ({ label: `${Math.round(zoom * 100)}%`, type: 'radio', checked: settings.zoom === zoom, click: () => configure({ zoom }).catch(report) })) },
+    { label: '重置角色位置与缩放', click: () => configure({ zoom: 1, x: 0, y: 0 }).catch(report) },
     { label: '停止语音和字幕', click: () => { createPanel(); panel.webContents.send('panel:stop'); cloudRequest('/api/action', { action: 'stop' }).catch(report); } },
     { label: display?.isVisible() ? '隐藏角色' : '显示角色', click: () => transitionCharacter(!display.isVisible()) },
     { label: '检查更新与公告', click: () => checkUpdates(true).catch(report) },
@@ -176,23 +166,18 @@ function updateTray() { if (tray) { tray.setToolTip(`普拉娜 · ${settings.cli
 let fadeTimer, fadeEpoch = 0, exitAnimated = false;
 function transitionCharacter(visible, done) {
   clearInterval(fadeTimer); const epoch = ++fadeEpoch;
-  const windows = characterWindows();
-  if (!windows.length) { done?.(); return; }
-  if (!settings.transitionsEnabled) { windows.forEach(w => visible ? w.showInactive() : w.hide()); updateTray(); done?.(); return; }
-  const starts = windows.map(w => ({ window: w, from: visible && !w.isVisible() ? 0 : w.getOpacity() })), started = Date.now();
-  if (visible) starts.forEach(({window, from}) => { window.setOpacity(from); window.showInactive(); });
+  if (!display || display.isDestroyed()) { done?.(); return; }
+  if (!settings.transitionsEnabled) { visible ? display.showInactive() : display.hide(); updateTray(); done?.(); return; }
+  const from = visible && !display.isVisible() ? 0 : display.getOpacity(), started = Date.now();
+  if (visible) { display.setOpacity(from); display.showInactive(); }
   else { bubble?.hide(); if (quickMode) panel?.hide(); }
   fadeTimer = setInterval(() => {
-    if (epoch !== fadeEpoch) { clearInterval(fadeTimer); return; }
+    if (epoch !== fadeEpoch || !display || display.isDestroyed()) { clearInterval(fadeTimer); return; }
     const progress = Math.min(1, (Date.now() - started) / 240), eased = 1 - (1 - progress) ** 3;
-    for (const {window, from} of starts) if (!window.isDestroyed()) {
-      window.setOpacity(from + ((visible ? 1 : 0) - from) * eased);
-      if (progress === 1 && !visible) { window.hide(); window.setOpacity(1); }
-    }
-    if (progress === 1) { clearInterval(fadeTimer); updateTray(); done?.(); }
+    display.setOpacity(from + ((visible ? 1 : 0) - from) * eased);
+    if (progress === 1) { clearInterval(fadeTimer); if (!visible) { display.hide(); display.setOpacity(1); } updateTray(); done?.(); }
   }, 16);
 }
-
 function registerShortcut(candidates, callback) {
   for (const accelerator of candidates) if (globalShortcut.register(accelerator, callback)) return accelerator;
   return '';
@@ -209,21 +194,36 @@ async function cloudRequest(route, body, signal) {
     const value = await response.json();
     // The panel and display are local siblings. A dropped SSE stream must not
     // discard the state that our own control request has already confirmed.
-    if (route === '/api/control') for (const window of characterWindows()) window.webContents.send('display:state', value);
+    if (route === '/api/control' && display && !display.isDestroyed()) display.webContents.send('display:state', value);
     return value;
   };
   if (['/api/control', '/api/action'].includes(route)) { const result = controlTail.then(execute); controlTail = result.catch(() => {}); return result; }
   return execute();
 }
+function syncPanelSurface() {
+  if (!panel || panel.isDestroyed()) return;
+  const nativeSupported = process.platform === 'win32' && Number(require('node:os').release().split('.')[2]) >= 22621;
+  panelGlass = false;
+  if (nativeSupported) {
+    try { panel.setBackgroundMaterial(quickMode ? 'none' : 'acrylic'); panelGlass = !quickMode; }
+    catch (e) { log('panel backdrop unavailable: ' + e.message); }
+  }
+  if (process.platform === 'win32') {
+    const {width,height} = panel.getBounds();
+    panel.setShape(roundedWindowShape(width, height, quickMode ? (quickCollapsed ? 12 : 14) : 28));
+  }
+  panel.webContents.send('panel:surface', { nativeGlass: panelGlass });
+}
 function createPanel() {
   if (panel) return;
   panel = new BrowserWindow({ width: 470, height: 710, minWidth: 400, minHeight: 560, show: false, title: '普拉娜 · 消息与设置',
-    frame: false, thickFrame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
+    frame: false, thickFrame: false, roundedCorners: true, transparent: true, backgroundColor: '#00000000', hasShadow: false,
     icon: path.join(__dirname, 'assets/app.ico'), autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload-panel.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' } });
+  syncPanelSurface();
   panel.setMenu(null); panel.loadFile(path.join(__dirname, 'ui/index.html'));
   panel.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver');
-  panel.webContents.on('did-finish-load', () => { notifySettings(); panel.webContents.send('panel:mode', { quick: quickMode, character: composerRole }); });
+  panel.webContents.on('did-finish-load', () => { syncPanelSurface(); notifySettings(); panel.webContents.send('panel:mode', { quick: quickMode }); });
   panel.webContents.on('context-menu', () => Menu.buildFromTemplate([
     { role: 'undo', label: '撤销' }, { role: 'cut', label: '剪切' }, { role: 'copy', label: '复制' }, { role: 'paste', label: '粘贴' },
     { type: 'separator' }, ...menuTemplate()
@@ -231,53 +231,11 @@ function createPanel() {
   panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   panel.webContents.on('will-navigate', (event, url) => { if (url !== panelURL) event.preventDefault(); });
   panel.on('close', event => { if (!quitting) { event.preventDefault(); panel.hide(); } });
-  panel.on('resize', () => { if (quickMode || !settings) return; const bounds = panel.getBounds(); settings.panelWidth = bounds.width; settings.panelHeight = bounds.height; save(); });
+  panel.on('resize', () => { syncPanelSurface(); if (quickMode || !settings) return; const bounds = panel.getBounds(); settings.panelWidth = bounds.width; settings.panelHeight = bounds.height; save(); });
   panel.webContents.on('render-process-gone', (_event, details) => log(`panel crashed: ${details.reason}`));
 }
-function createCharacterWindow(character) {
-  const displays = [screen.getPrimaryDisplay(), ...screen.getAllDisplays().filter(d => d.id !== screen.getPrimaryDisplay().id)];
-  const profile = characterProfile(settings, character);
-  if (character === 'arona' && profile.windowX === null && display) {
-    const main = display.getBounds(), area = screen.getDisplayMatching(main).workArea;
-    profile.windowX = Math.max(area.x, main.x - profile.width - 16);
-    profile.windowY = main.y;
-  }
-  const window = new BrowserWindow({ ...visibleBounds(profile, displays), title: character === 'arona' ? '阿罗娜' : '普拉娜', frame: false, transparent: true, backgroundColor: '#00000000',
-    show: false, hasShadow: false, resizable: true, maximizable: false, fullscreenable: false, skipTaskbar: true,
-    minWidth: 240, minHeight: 320, icon: path.join(__dirname, 'assets/app.ico'),
-    webPreferences: { session: cloudSession, preload: path.join(__dirname, 'preload-display.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
-  window.setMenu(null);
-  window.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver');
-  window.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
-  window.setBackgroundColor(settings.clickThrough ? '#00000000' : '#00000001');
-  window.setMovable(!settings.windowLocked);
-  window.on('will-move', event => { if (settings.windowLocked) event.preventDefault(); });
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', (event, url) => { if (url !== DISPLAY) event.preventDefault(); });
-  window.webContents.on('did-finish-load', () => { notifySettings(); if (character === 'plana') transitionCharacter(true); else if (display?.isVisible()) window.showInactive(); });
-  window.webContents.on('will-redirect', event => event.preventDefault());
-  window.webContents.on('context-menu', () => { if (!settings.clickThrough) Menu.buildFromTemplate(menuTemplate(character)).popup({ window }); });
-  window.webContents.on('did-fail-load', (_event, code, description) => log(`display ${character}: ${code} ${description}`));
-  window.webContents.on('render-process-gone', (_event, details) => log(`display ${character} crashed: ${details.reason}`));
-  window.on('move', () => { const bounds = window.getBounds(); Object.assign(settings, characterPatch(character, {windowX: bounds.x, windowY: bounds.y})); save(); });
-  window.on('resize', () => { const bounds = window.getBounds(); Object.assign(settings, characterPatch(character, {width: bounds.width, height: bounds.height})); save(); notifySettings(); });
-  window.on('closed', () => {
-    characterGeometry.delete(window);
-    if (drag?.window === window) drag = null;
-    if (bubbleOwner === window) { bubbleOwner = null; bubbleText = ''; bubble?.hide(); }
-    if (character === 'plana') { display = null; if (!quitting) app.quit(); }
-    else { aronaDisplay = null; if (!quitting && settings.duoEnabled) { settings.duoEnabled = false; save(); notifySettings(); } }
-  });
-  return window;
-}
-function syncCompanionWindow(load = true) {
-  if (settings.duoEnabled && !aronaDisplay) {
-    aronaDisplay = createCharacterWindow('arona');
-    if (load) aronaDisplay.loadURL(DISPLAY).catch(e => log(e.message));
-  } else if (!settings.duoEnabled && aronaDisplay) aronaDisplay.destroy();
-}
 function connectDisplay() {
-  for (const window of characterWindows()) window.loadURL(DISPLAY).catch(e => log(`display connection: ${e.message}`));
+  display.loadURL(DISPLAY).catch(e => log(`display connection: ${e.message}`));
 }
 function createBubble() {
   bubble = new BrowserWindow({ width: 240, height: 80, show: false, title: '普拉娜 · 对话气泡',
@@ -292,8 +250,6 @@ function createBubble() {
   bubble.loadFile(path.join(__dirname, 'ui/bubble.html'));
 }
 function updateBubble() {
-  const display = bubbleOwner;
-  const modelGeometry = characterGeometry.get(display);
   if (!bubble || bubble.isDestroyed() || !modelGeometry || !display || display.isDestroyed()) return;
   if (!display.isVisible() || !settings.subtitlesEnabled) { bubble.hide(); return; }
   const bounds = display.getBounds(), area = screen.getDisplayMatching(bounds).workArea;
@@ -309,6 +265,7 @@ function updateBubble() {
   if (bubbleText && !bubble.isVisible() && !bubble.webContents.isLoading()) bubble.showInactive();
 }
 function compactPanel() {
+  syncPanelSurface();
   panel.blur(); panel.setFocusable(false); panel.setIgnoreMouseEvents(true);
   panel.setResizable(false);
   panel.setMinimumSize(60, 22);
@@ -321,25 +278,22 @@ function trackDesktop() {
     const dx = cursor.x - drag.cursor.x, dy = cursor.y - drag.cursor.y;
     if (drag.moved || Math.hypot(dx, dy) > 5) {
       drag.moved = true;
-      if (!drag.window.isDestroyed()) drag.window.setPosition(drag.bounds.x + dx, drag.bounds.y + dy);
+      const next = { ...drag.bounds, x: Math.round(drag.bounds.x + dx), y: Math.round(drag.bounds.y + dy) };
+      const current = display.getBounds();
+      // Preserve the drag's original size, including across mixed-DPI displays.
+      // Avoid native move/resize calls every tick when the pointer is stationary.
+      if (Object.keys(next).some(key => current[key] !== next[key])) display.setBounds(next);
     }
   }
-  let target = characterWindows().find(w => roleOf(w) === composerRole) || display;
-  const canSwitch = !quickBusy && !panel?.isFocused();
-  for (const window of characterWindows()) {
-    const rect = window.getBounds(), pointer = { x: cursor.x - rect.x, y: cursor.y - rect.y };
-    window.webContents.send('display:pointer', pointer);
-    if (canSwitch && window.isVisible() && characterGeometry.has(window) && contains(pointer, characterGeometry.get(window).model, 35)) target = window;
-  }
-  composerRole = roleOf(target);
-  const bounds = target.getBounds(), point = { x: cursor.x - bounds.x, y: cursor.y - bounds.y };
-  const modelGeometry = characterGeometry.get(target);
+  const bounds = display.getBounds();
+  const point = { x: cursor.x - bounds.x, y: cursor.y - bounds.y };
+  display.webContents.send('display:pointer', point);
   updateBubble();
   if (!panel || !modelGeometry) return;
   const near = contains(point, modelGeometry.model, 35);
   const overPanel = panel.isVisible() && contains(cursor, panel.getBounds());
   if (near || overPanel || panel.isFocused()) lastNear = Date.now();
-  if (!target.isVisible() || settings.clickThrough || !settings.hoverDialog) { if (quickMode) panel.hide(); return; }
+  if (!display.isVisible() || settings.clickThrough || !settings.hoverDialog) { if (quickMode) panel.hide(); return; }
   if (panel.isVisible() && !quickMode) return;
   if (quickCollapsed) {
     if (!near) quickAway = true;
@@ -355,8 +309,8 @@ function trackDesktop() {
   }
   if (near && !drag && !panel.webContents.isLoading()) {
     const next = quickBounds(bounds, modelGeometry.model, settings, screen.getDisplayMatching(bounds).workArea);
-    if (!quickMode) { quickMode = true; panel.setMinimumSize(120, 32); panel.webContents.send('panel:tab', 'chat'); }
-    panel.webContents.send('panel:mode', { quick: true, compact: false, character: composerRole, fontSize: Math.max(11, Math.min(24, settings.dialogFontSize * modelGeometry.model.height / 560)) });
+    if (!quickMode) { quickMode = true; syncPanelSurface(); panel.setMinimumSize(120, 32); panel.webContents.send('panel:tab', 'chat'); }
+    panel.webContents.send('panel:mode', { quick: true, compact: false, fontSize: Math.max(11, Math.min(24, settings.dialogFontSize * modelGeometry.model.height / 560)) });
     if (!panel.isFocused()) panel.setBounds(next);
     if (!panel.isVisible()) panel.showInactive();
   } else if (quickMode && !panel.isFocused() && Date.now() - lastNear > 900) panel.hide();
@@ -382,7 +336,7 @@ function installDisplayProtocol() {
   });
 }
 async function reconnect() {
-  try { await cloudRequest('/api/control', { zoom: settings.zoom, x: settings.x, y: settings.y }, AbortSignal.timeout(12000)); }
+  try { await cloudRequest('/api/control', { character: 'plana', zoom: settings.zoom, x: settings.x, y: settings.y }, AbortSignal.timeout(12000)); }
   finally { connectDisplay(); panel?.webContents.send('panel:reconnect'); }
 }
 async function boot() {
@@ -403,24 +357,46 @@ async function boot() {
   cloudSession = session.fromPartition('persist:plana-cloud');
   installDisplayProtocol();
   cloudSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  display = createCharacterWindow('plana');
-  syncCompanionWindow(false);
+  const displays = [screen.getPrimaryDisplay(), ...screen.getAllDisplays().filter(d => d.id !== screen.getPrimaryDisplay().id)];
+  display = new BrowserWindow({ ...visibleBounds(settings, displays), title: '普拉娜', frame: false, transparent: true, backgroundColor: '#00000000',
+    show: false, hasShadow: false, resizable: true, maximizable: false, fullscreenable: false, skipTaskbar: true,
+    minWidth: 240, minHeight: 320, icon: path.join(__dirname, 'assets/app.ico'),
+    webPreferences: { session: cloudSession, preload: path.join(__dirname, 'preload-display.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+  display.setMenu(null);
+  display.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver');
+  display.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
+  // Alpha 1 keeps transparent pixels draggable on Windows while looking transparent.
+  display.setBackgroundColor(settings.clickThrough ? '#00000000' : '#00000001');
+  display.setMovable(!settings.windowLocked);
+  display.on('will-move', event => { if (settings.windowLocked) event.preventDefault(); });
+  display.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  display.webContents.on('will-navigate', (event, url) => { if (url !== DISPLAY) event.preventDefault(); });
+  display.webContents.on('did-finish-load', () => { notifySettings(); transitionCharacter(true); });
+  display.webContents.on('will-redirect', event => event.preventDefault());
+  display.webContents.on('context-menu', () => { if (!settings.clickThrough) Menu.buildFromTemplate(menuTemplate()).popup({ window: display }); });
+  display.webContents.on('did-fail-load', (_event, code, description) => log(`display load error: ${code} ${description}`));
+  display.webContents.on('render-process-gone', (_event, details) => log(`display crashed: ${details.reason}`));
+  display.on('move', () => { const bounds = display.getBounds(); settings.windowX = bounds.x; settings.windowY = bounds.y; save(); });
+  display.on('resize', () => {
+    // Moving a transparent window may emit resize events during DPI changes.
+    // A drag must never feed those transient sizes back into saved preferences.
+    if (drag) return;
+    const bounds = display.getBounds(); settings.width = bounds.width; settings.height = bounds.height; save(); notifySettings();
+  });
+  display.on('closed', () => { display = null; if (!quitting) app.quit(); });
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets/tray.png')));
-  tray.on('double-click', () => { transitionCharacter(true); openPanel(); }); updateTray();
+  tray.on('double-click', () => { display.show(); openPanel(); }); updateTray();
   shortcuts.clickThrough = registerShortcut(['Ctrl+Alt+P', 'Ctrl+Alt+Shift+P', 'Ctrl+Alt+Shift+F10'], () => configure({ clickThrough: !settings.clickThrough }).catch(report));
   shortcuts.messages = registerShortcut(['Ctrl+Alt+M', 'Ctrl+Alt+Shift+M', 'Ctrl+Alt+Shift+F9'], () => openPanel());
   updateTray();
   ipcMain.on('display:drag', (event, action) => {
-    if (!sourceDisplay(event) || settings.clickThrough || settings.windowLocked) { drag = null; return; }
-    if (action === 'start') drag = { window: sourceDisplay(event), cursor: screen.getCursorScreenPoint(), bounds: sourceDisplay(event).getBounds(), moved: false };
+    if (event.sender !== display?.webContents || event.senderFrame?.url !== DISPLAY || settings.clickThrough || settings.windowLocked) { drag = null; return; }
+    if (action === 'start') drag = { cursor: screen.getCursorScreenPoint(), bounds: display.getBounds(), moved: false };
     if (action === 'end') drag = null;
   });
-  const trustedDisplay = event => Boolean(sourceDisplay(event));
+  const trustedDisplay = event => event.sender === display?.webContents && event.senderFrame?.url === DISPLAY;
   ipcMain.on('display:subtitle', (event, value) => {
     if (!trustedDisplay(event) || !value || typeof value.text !== 'string' || value.text.length > 4000 || typeof value.visible !== 'boolean') return;
-    const owner = sourceDisplay(event);
-    if (!value.visible && bubbleOwner !== owner) return;
-    if (value.visible) bubbleOwner = owner;
     bubbleText = value.visible ? value.text : ''; clearTimeout(bubbleTimer); updateBubble();
     if (!bubbleText) bubbleTimer = setTimeout(() => { if (!bubbleText) bubble?.hide(); }, 180);
   });
@@ -438,12 +414,12 @@ async function boot() {
     }
     if (value.phase === 'end') { quickBusy = false; quickFinishedAt = Date.now(); }
   });
-  ipcMain.on('display:geometry', (event, value) => { if (trustedDisplay(event) && validGeometry(value)) characterGeometry.set(sourceDisplay(event), value); });
+  ipcMain.on('display:geometry', (event, value) => { if (trustedDisplay(event) && validGeometry(value)) modelGeometry = value; });
   ipcMain.on('display:tap', event => {
-    if (sourceDisplay(event) !== display || settings.clickThrough || drag?.moved || !settings.touchVoice || Date.now() - lastTap < 4000) return;
+    if (!trustedDisplay(event) || settings.clickThrough || drag?.moved || !settings.touchVoice || Date.now() - lastTap < 4000) return;
     lastTap = Date.now(); createPanel(); panel.webContents.send('panel:touch');
   });
-  ipcMain.handle('panel:initialize', event => { requirePanel(event); return { ...settings, customApi: apiStore.publicConfig(), shortcuts, cloud: CLOUD, appVersion:app.getVersion(), awarenessPausedUntil: proactive.pausedUntil, awarenessStatus: proactive.inspect() }; });
+  ipcMain.handle('panel:initialize', event => { requirePanel(event); return { ...settings, nativeGlass: panelGlass, customApi: apiStore.publicConfig(), shortcuts, cloud: CLOUD, appVersion:app.getVersion(), awarenessPausedUntil: proactive.pausedUntil, awarenessStatus: proactive.inspect() }; });
   ipcMain.handle('panel:api-configure', async (event, patch) => {
     requirePanel(event);
     await proactive.interrupt();
@@ -465,7 +441,7 @@ async function boot() {
     const result = await configure(patch);
     return { ...result, awarenessPausedUntil: proactive.pausedUntil };
   });
-  ipcMain.handle('panel:pause-awareness', event => { requirePanel(event); pauseAwareness(); return { ...settings, shortcuts, awarenessPausedUntil: proactive.pausedUntil }; });
+  ipcMain.handle('panel:pause-awareness', event => { requirePanel(event); pauseAwareness(); return { ...settings, nativeGlass: panelGlass, shortcuts, awarenessPausedUntil: proactive.pausedUntil }; });
   ipcMain.on('panel:proactive-accepted', (event, value) => {
     if (!trusted(event) || !value || typeof value.id !== 'string') return;
     const pending = proactiveDeliveries.get(value.id); if (!pending) return;
@@ -476,8 +452,6 @@ async function boot() {
   ipcMain.on('panel:human-activity', event => { if (trusted(event)) proactive.touch(); });
   ipcMain.on('panel:hide', event => { if (trusted(event)) panel.hide(); });
   ipcMain.on('panel:cancel', (event, id) => { if (trusted(event)) requests.get(id)?.abort(); });
-  const companionAvailable = () => Boolean(settings.duoEnabled && settings.duoEvents && !screenLocked && !systemSleeping && !quitting && !liveRoom.running && !panel?.isFocused() && display.isVisible() && powerMonitor.getSystemIdleTime() < 300 && !(settings.proactiveQuietFullscreen && currentObservation()?.fullscreen));
-  ipcMain.handle('panel:companion-available', event => { requirePanel(event); return companionAvailable(); });
   ipcMain.handle('panel:live',async(event,{action,room,vision})=>{
     requirePanel(event);
     if(action==='start'){await proactive.interrupt();return liveRoom.start(room,vision);}
@@ -501,12 +475,7 @@ async function boot() {
         return result;
       }
       body = withEnvironment(body);
-      if(body.companionContext){
-        if(!companionAvailable()) throw Error('双人随机事件当前不可用');
-        await proactive.interrupt();
-        controller.signal.throwIfAborted();
-        return routeText(body, controller.signal);
-      }
+      if (body.companionContext || body.character === 'arona') throw Error('当前客户端仅支持普拉娜');
       if(body.liveContext){
         if(screenLocked||systemSleeping)throw Error('锁屏或休眠时暂停直播回复');
         return routeText(body,controller.signal);
@@ -520,7 +489,7 @@ async function boot() {
     } finally { requests.delete(id); }
   });
   // Establish the cookie before the display starts its EventSource connection.
-  await cloudRequest('/api/control', { zoom: settings.zoom, x: settings.x, y: settings.y }, AbortSignal.timeout(12000)).catch(e => log(e.message));
+  await cloudRequest('/api/control', { character: 'plana', zoom: settings.zoom, x: settings.x, y: settings.y }, AbortSignal.timeout(12000)).catch(e => log(e.message));
   createPanel();
   createBubble();
   connectDisplay();

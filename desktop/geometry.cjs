@@ -28,4 +28,16 @@ function bubbleBounds(window, head, size, workArea, settings) {
   return { x: Math.round(clamp(x, workArea.x + 8, workArea.x + workArea.width - width - 8)),
     y: Math.round(clamp(y, workArea.y + 8, workArea.y + workArea.height - height - 8)), width, height, side };
 }
-module.exports = { contains, quickBounds, validGeometry, statusBounds, bubbleBounds };
+// Native clipping also rounds the system acrylic, outside the HTML surface.
+function roundedWindowShape(width, height, radius = 28) {
+  width = Math.max(1, Math.round(width)); height = Math.max(1, Math.round(height));
+  const r = Math.min(Math.max(0, Math.round(radius)), Math.floor(Math.min(width, height) / 2));
+  if (!r) return [{x:0,y:0,width,height}];
+  const rects = [{x:0,y:r,width,height:height-2*r}].filter(rect => rect.height > 0);
+  for (let y = 0; y < r; y++) {
+    const inset = Math.ceil(r - Math.sqrt(r*r - (r-y-.5)**2));
+    rects.push({x:inset,y,width:Math.max(1,width-2*inset),height:1}, {x:inset,y:height-y-1,width:Math.max(1,width-2*inset),height:1});
+  }
+  return rects;
+}
+module.exports = { roundedWindowShape, contains, quickBounds, validGeometry, statusBounds, bubbleBounds };

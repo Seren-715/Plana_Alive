@@ -43,3 +43,14 @@ test('speech bubble chooses the free side of the head and respects screen edges 
     assert.ok(shifted.y >= area.y && shifted.y < bubble.y);
   }
 });
+
+test('native rounded clipping excludes corner pixels and keeps the center for all panel sizes',()=>{
+  const {roundedWindowShape,contains}=require('../geometry.cjs');
+  for (const [width,height,radius] of [[520,760,28],[160,32,14],[88,24,12]]) {
+    const shape=roundedWindowShape(width,height,radius);
+    assert.ok(shape.length>1);
+    assert.equal(shape.some(rect=>contains({x:0,y:0},rect)),false);
+    assert.equal(shape.some(rect=>contains({x:width/2,y:height/2},rect)),true);
+    assert.ok(shape.every(rect=>rect.x>=0&&rect.y>=0&&rect.x+rect.width<=width&&rect.y+rect.height<=height));
+  }
+});

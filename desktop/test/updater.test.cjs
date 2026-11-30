@@ -18,5 +18,10 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Reflection
     const restart=Buffer.from(JSON.stringify({target,directory})).toString('base64');
     execFileSync(process.execPath,['-e',`require(${JSON.stringify(require.resolve('../updater.cjs'))}).restartPortable({...JSON.parse(Buffer.from('${restart}','base64').toString()),pid:process.pid}).then(()=>process.exit(0))`],{windowsHide:true});
     const restarted=Date.now();while(!fs.existsSync(target+'.launched')){if(Date.now()-restarted>20000)throw Error('Silent restart did not relaunch');await new Promise(r=>setTimeout(r,100));}
-  }finally{fs.rmSync(directory,{recursive:true,force:true});fs.rmSync(compileDir,{recursive:true,force:true});}
+  }finally{
+    // The launched fixture can still hold its executable/CWD just after writing
+    // the marker. Allow Windows to release those handles before cleanup.
+    await fs.promises.rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+    await fs.promises.rm(compileDir,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+  }
 });

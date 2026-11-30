@@ -6,7 +6,6 @@ const { apiEndpoint, validateApi, createApiStore, createChatRouter } = require('
 const root = path.resolve(__dirname, '../..');
 const loadProtocol = () => import(pathToFileURL(path.join(root, 'public/chat-request.js')).href);
 const imports = () => import(pathToFileURL(path.join(root, 'inference.mjs')).href);
-const serverIntegration = fs.existsSync(path.join(root, 'inference.mjs')) ? test : (name, fn) => test(name, {skip:'Server integration is excluded from the client-only source export'}, fn);
 const key = 'fixture-private-key';
 const safeStorage = { isEncryptionAvailable: () => true,
   encryptString: value => Buffer.from([...Buffer.from(value)].map(n => n ^ 73)),
@@ -33,7 +32,7 @@ test('API address and encrypted credential storage preserve blank keys without e
   store.save({ apiKey: '' }); assert.equal(store.publicConfig().hasApiKey, false);
   assert.throws(() => createApiStore({ filename: path.join(temp, 'no.json'), safeStorage: { isEncryptionAvailable: () => false } }).save({ apiKey: key }), /加密不可用/);
 });
-serverIntegration('local generation carries full role/control protocol; cloud validates and existing pipeline voices the model-selected expression', async t => {
+test('local generation carries full role/control protocol; cloud validates and existing pipeline voices the model-selected expression', async t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'plana-api-route-')); t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const upstreamRequests = [], cloudBodies = [], ttsRequests = [], poses = [], actions = [], played = [];
   const provider = http.createServer(async (req, res) => {
@@ -69,7 +68,7 @@ serverIntegration('local generation carries full role/control protocol; cloud va
   assert.deepEqual(ttsRequests.map(value => value.text), raw.segments.map(value => value.speech));
   assert.deepEqual(poses.slice(1).map(value => value.subtitle), raw.segments.map(value => value.reply));
 });
-serverIntegration('repair, tools and proactive quiet use the same custom channel, while cloud mode never calls it', async t => {
+test('repair, tools and proactive quiet use the same custom channel, while cloud mode never calls it', async t => {
   const { createInference, planaSystemPrompt } = await imports();
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'plana-custom-tools-')); t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const service = createInference(temp, { fetchImpl: () => { throw Error('Server model must not run'); } });

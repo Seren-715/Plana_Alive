@@ -5,7 +5,7 @@
   "private": true,
   "description": "普拉娜 Windows 桌面客户端",
   "main": "boot.cjs",
-  "patchVersion": "0.3.8.018",
+  "patchVersion": "0.3.8.020",
   "author": "PLANA ALIVE",
   "license": "UNLICENSED",
   "scripts": {
@@ -17,7 +17,7 @@
     "test": "node --test test/*.test.cjs"
   },
   "devDependencies": {
-    "@electron/packager": "20.3.5",
+    "@electron/packager": "20.3.4",
     "electron": "45.4.1",
     "electron-builder": "26.18.0"
   }

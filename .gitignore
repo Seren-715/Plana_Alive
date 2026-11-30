@@ -22,3 +22,9 @@ deploy/private/
 output/
 *.p12
 *.password
+
+desktop-next/public/
+desktop-next/dist/
+desktop-next/src-tauri/target/
+desktop-next/src-tauri/gen/
+desktop-next/release/

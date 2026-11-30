@@ -17,7 +17,6 @@
       <label class="label" for="mode">消息方式</label>
       <select id="mode"><option value="chat">和普拉娜聊天</option><option value="voice">让普拉娜说这段话（日语）</option><option value="subtitle">只显示字幕</option></select>
       <p id="chat-hint" class="hint">正在读取云端配置…</p>
-      <label class="target-label">对话角色 <select id="chat-character"><option value="plana">普拉娜</option><option value="arona">阿罗娜</option></select></label>
       <textarea id="message" maxlength="200" rows="4" placeholder="想对我说些什么？"></textarea>
       <output id="quick-status" role="status" aria-live="polite"></output>
       <div class="compose-footer"><label class="toggle"><input id="voice-enabled" type="checkbox" checked>聊天回复时播放语音</label><span id="count">0 / 200</span></div>
@@ -28,30 +27,17 @@
     <section id="settings-page" hidden>
       <div class="settings-tools"><input id="settings-search" type="search" placeholder="搜索设置，例如：字幕、缩放、自启动" aria-label="搜索设置"><p class="hint">设置按用途分组，展开后调整。开关即时保存，数值按应用保存。</p><div id="settings-shortcuts" aria-label="设置分类"></div><p id="settings-empty" hidden>没有找到相关设置。</p></div>
       <h2>外观与启动</h2>
-      <p class="hint">什亭之匣风格的桌面面板。关闭按钮固定在顶部，设置会保存在本机。</p>
+      <p class="hint">洋红与淡粉的圆润玻璃面板。关闭按钮固定在顶部，设置会保存在本机。</p>
       <label class="switch-row"><span>开机自动启动<small>使用当前单文件 EXE 路径，移动文件后请重新开关一次</small></span><input id="autoStart" type="checkbox"></label>
       <label class="switch-row"><span>角色显示与退出过渡<small>淡入淡出；也可关闭动画</small></span><input id="transitionsEnabled" type="checkbox"></label>
       <label class="switch-row"><span>对话气泡独立置顶<small>即使角色未置顶，也优先显示字幕气泡</small></span><input id="bubbleAlwaysOnTop" type="checkbox"></label>
       <form id="appearance-form"><div class="layout-fields">
         <label>面板宽度<input id="panelWidth" type="number" min="400" max="1200" step="1" required></label>
         <label>面板高度<input id="panelHeight" type="number" min="560" max="1400" step="1" required></label>
-        <label>面板不透明度<select id="panelOpacity"><option value="0.96">柔和通透</option><option value="0.85">更通透</option><option value="1">完全不透明</option></select></label>
+        <label>面板底色浓度<select id="panelOpacity"><option value="0.34">轻盈毛玻璃</option><option value="0.18">更通透</option><option value="0.55">柔和遮罩</option><option value="0.85">清晰优先</option><option value="1">完全不透明</option></select></label>
         <label>角色渲染质量<select id="renderScale"><option value="1">标准 · 省资源</option><option value="1.5">精细 · 推荐</option><option value="2">高精度 · 更多显存</option></select></label>
       </div><div class="actions"><button type="submit">应用外观</button></div></form>
       <p class="hint">精细与高精度使用更高分辨率绘制来减轻边缘锯齿；原始贴图细节不会凭空增加。</p>
-      <h2>双人陪伴</h2>
-      <label class="switch-row"><span>显示阿罗娜独立窗口<small>两个透明窗口可分别拖动、调整大小与缩放，位置自动保存</small></span><input id="duoEnabled" type="checkbox"></label>
-      <label class="switch-row"><span>随机触发两人的闲聊<small>默认关闭；手动聊天与直播优先，连续两次无回应后安静等待</small></span><input id="duoEvents" type="checkbox"></label>
-      <form id="duo-form" class="dimensions"><label>闲聊间隔（秒，180–3600）<input id="duoInterval" type="number" min="180" max="3600" step="1" required></label><button type="submit">应用间隔</button></form>
-      <p class="hint">闲聊不会查看桌面或执行操作，会使用当前 API 和语音服务。当前仅有普拉娜音色，阿罗娜暂时共用音色。</p>
-      <form id="arona-layout-form" class="dimensions">
-        <label>阿罗娜窗口宽度<input id="aronaWidth" type="number" min="240" max="1800" step="1" required></label>
-        <label>阿罗娜窗口高度<input id="aronaHeight" type="number" min="320" max="2000" step="1" required></label>
-        <label>阿罗娜缩放（%）<input id="aronaZoom" type="number" min="50" max="250" step="1" required></label>
-        <button type="submit">应用阿罗娜布局</button>
-      </form>
-      <p class="help">右键任意角色可单独调整其大小、缩放和重置姿态。穿透、位置锁定与置顶开关对两人共同生效；下方“窗口与角色”设置调整普拉娜。</p>
-      <p id="duo-status" class="status" role="status"></p>
       <h2>哔哩哔哩直播陪伴</h2>
       <label>直播间号或链接<input id="live-room" maxlength="100" placeholder="例如：123456"></label>
       <div class="layout-grid">

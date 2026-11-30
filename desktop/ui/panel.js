@@ -3,10 +3,9 @@ import { AudioDriver } from './shared/audio.js';
 import { ReplyLifetime } from './shared/reply-lifetime.js';
 import { SpeechMouth } from './shared/speech-performance.js';
 import {createLiveController} from './live-controller.js';
-import {createCompanionController} from './companion-controller.js';
 const $ = id => document.getElementById(id);
 const bridge = window.plana, player = $('audio');
-const switches = ['autoStart', 'transitionsEnabled', 'bubbleAlwaysOnTop', 'timeAwareness', 'duoEnabled', 'duoEvents', 'alwaysOnTop', 'clickThrough', 'windowLocked', 'subtitlesEnabled', 'hoverDialog', 'mouseTracking', 'headpat', 'touchVoice', 'agentEnabled', 'awarenessEnabled', 'windowTextEnabled', 'proactiveEnabled', 'proactiveVoice', 'proactiveQuietFullscreen'];
+const switches = ['autoStart', 'transitionsEnabled', 'bubbleAlwaysOnTop', 'timeAwareness', 'alwaysOnTop', 'clickThrough', 'windowLocked', 'subtitlesEnabled', 'hoverDialog', 'mouseTracking', 'headpat', 'touchVoice', 'agentEnabled', 'awarenessEnabled', 'windowTextEnabled', 'proactiveEnabled', 'proactiveVoice', 'proactiveQuietFullscreen'];
 const layoutKeys = ['dialogWidth', 'dialogFontSize', 'dialogX', 'dialogY', 'subtitleMaxLines', 'subtitleSilentSeconds', 'subtitleTailSeconds', 'subtitleFontSize', 'subtitleWidth', 'subtitleX', 'subtitleY'];
 let state, config, objectURL, sequence = 0, patchTimer, pendingPatch = {}, sending = false, ready = false, inputEpoch = 0, touchController, statusError = false;
 let appVersion='0.3.8.001';
@@ -90,7 +89,7 @@ function stopLocal() {
 function addEntry(user, reply) {
   const welcome = $('chat-log').querySelector('.welcome'); welcome?.remove();
   const entry = document.createElement('div'); entry.className = 'chat-entry';
-  for (const [label, text] of user === '（双人闲聊）' ? [[(state?.character === 'arona' ? '阿罗娜' : '普拉娜') + ' · 闲聊', reply]] : user === '（普拉娜主动问话）' ? [['普拉娜 · 主动', reply]] : [[user.startsWith('直播弹幕：')?'观众':'老师',user.startsWith('直播弹幕：')?user.slice(5):user], [state?.character === 'arona' ? '阿罗娜' : '普拉娜', reply]]) {
+  for (const [label, text] of user === '（普拉娜主动问话）' ? [['普拉娜 · 主动', reply]] : [[user.startsWith('直播弹幕：')?'观众':'老师',user.startsWith('直播弹幕：')?user.slice(5):user], ['普拉娜', reply]]) {
     const paragraph = document.createElement('p'), name = document.createElement('strong'); name.textContent = label + '：';
     paragraph.append(name, document.createTextNode(text)); entry.append(paragraph);
   }
@@ -112,7 +111,7 @@ const conversation = new Conversation({ request, pose, prepare: () => audio.ensu
 let liveAbort,liveHistory=[],liveControls=[];
 const live=createLiveController({
   poll:()=>bridge.live({action:'poll'}),frame:()=>bridge.live({action:'frame'}),
-  blocked:()=>!ready||!!conversation.controller||!!liveAbort||duo.inspect().busy||touchPlaying||!player.paused||$('send').disabled||!!$('message').value.trim(),
+  blocked:()=>!ready||!!conversation.controller||!!liveAbort||touchPlaying||!player.paused||$('send').disabled||!!$('message').value.trim(),
   changed:value=>{$('live-status').textContent=(value.enabled?`已读取 ${value.received} 条新弹幕 · 已回复 ${value.replied} 次`:'直播模式已停止')+(value.error?' · '+value.error:'')+(value.enabled&&value.chatFound===false?' · 等待新弹幕，或在直播间完成登录':'');},
   reply:async context=>{
     liveAbort=new AbortController();const controller=liveAbort,epoch=++inputEpoch;
@@ -128,33 +127,7 @@ const live=createLiveController({
     }finally{if(liveAbort===controller)liveAbort=null;if(epoch===inputEpoch){$('send').disabled=!ready;bridge.activity({phase:'end'});}}
   }
 });
-const duo = createCompanionController({
-  blocked: () => !ready || live.inspect().enabled || !!conversation.controller || !!liveAbort || touchPlaying || !player.paused || $('send').disabled || !!$('message').value.trim(),
-  available: () => bridge.companionAvailable(),
-  status: text => { $('duo-status').textContent = text; },
-  speak: async ({ character, topic, previous }, signal) => {
-    const epoch = ++inputEpoch; statusError = false; $('send').disabled = true; bridge.activity({ phase: 'begin' });
-    const cancel = () => stopLocal(); signal.addEventListener('abort', cancel, { once: true });
-    try {
-      const answer = await request('/api/chat', { text: '与另一位角色自然接话。', character, history: [], companionContext: { topic, previous } }, signal);
-      signal.throwIfAborted();
-      await pose({ character }, signal);
-      await conversation.run('（双人闲聊）', character, true, $('voice-enabled').checked, { answer });
-      signal.throwIfAborted();
-      if (statusError) throw Error('本轮播放未完成');
-      if (!$('voice-enabled').checked) await new Promise((resolve, reject) => {
-        const abort = () => { clearTimeout(timer); reject(signal.reason); };
-        const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, lifetime.textDelay(answer.reply));
-        signal.addEventListener('abort', abort, { once: true });
-        if (signal.aborted) abort();
-      });
-      return answer.reply;
-    } finally { signal.removeEventListener('abort', cancel); if (epoch === inputEpoch) { $('send').disabled = !ready; bridge.activity({ phase: 'end' }); } }
-  }
-});
-const duoTimer = setInterval(() => duo.tick(), 5000);
 $('live-start').onclick=async()=>{
-  duo.touch();
   $('live-start').disabled=true;
   liveControls=[];
   try{await bridge.configure({liveRoom:$('live-room').value,liveVision:$('live-vision').checked,liveProbability:Number($('live-probability').value),liveInterval:Number($('live-interval').value)});inputEpoch++;live.stop();liveAbort?.abort();liveHistory=[];stopLocal();$('send').disabled=!ready;bridge.activity({phase:'end'});await bridge.live({action:'start',room:$('live-room').value,vision:$('live-vision').checked});live.start({probability:Number($('live-probability').value)/100,interval:Number($('live-interval').value)});}
@@ -179,7 +152,6 @@ player.onended = () => { audio.stop(); lifetime.audioEnded(); say('播放结束'
 player.onerror = () => { audio.stop(); lifetime.audioEnded(); say('语音播放失败，请重试'); };
 async function stop() { inputEpoch++; liveAbort?.abort(); stopLocal(); $('send').disabled = !ready; bridge.activity({ phase: 'end' }); bridge.humanActivity?.(); try { await request('/api/action', { action: 'stop' }); } catch (e) { say(e.message); } }
 async function send() {
-  duo.touch(true);
   const text = $('message').value.trim(); if (!text) return;
   if (!ready) return say('尚未连接云端，请右键选择重新连接');
   if ($('send').disabled) return;
@@ -194,10 +166,9 @@ async function send() {
     // Refresh revisions after settings or other views have changed this session.
     applyState(await request('/api/state'));
     if (epoch !== inputEpoch) return;
-    const character = $('chat-character').value;
-    if (state.character !== character) await pose({character});
+    if (state.character !== 'plana') await pose({character:'plana'});
     if ($('mode').value === 'subtitle') { stopLocal(); await pose({ subtitle: text }); say('字幕已显示'); }
-    else await conversation.run(text, character, $('mode').value === 'chat', $('mode').value === 'voice' || $('voice-enabled').checked);
+    else await conversation.run(text, 'plana', $('mode').value === 'chat', $('mode').value === 'voice' || $('voice-enabled').checked);
   } catch (e) { say(e.message); statusError = true; }
   finally {
     if (epoch === inputEpoch && !statusError && $('message').value.trim() === text) { $('message').value = ''; $('count').textContent = '0 / 200'; }
@@ -205,17 +176,16 @@ async function send() {
     bridge.activity({ phase: 'end' });
   }
 }
-$('send').onclick = send; $('stop').onclick = () => { duo.touch(); stop(); };
-$('message').oninput = () => { duo.touch(); $('count').textContent = `${$('message').value.length} / 200`; bridge.humanActivity?.(); };
+$('send').onclick = send; $('stop').onclick = () => { stop(); };
+$('message').oninput = () => { $('count').textContent = `${$('message').value.length} / 200`; bridge.humanActivity?.(); };
 $('message').onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); } };
 $('clear').onclick = () => { stop(); conversation.clear(); $('chat-log').replaceChildren(); };
 function modeHint() {
-  $('message').placeholder = $('mode').value === 'subtitle' ? '想显示些什么？' : ($('chat-character').value === 'arona' ? '想对阿罗娜说些什么？' : '想对普拉娜说些什么？');
+  $('message').placeholder = $('mode').value === 'subtitle' ? '想显示些什么？' : '想对我说些什么？';
   $('chat-hint').textContent = $('mode').value === 'chat' ? (apiSettings.channel === 'custom' ? '使用你的 API 生成台词与表情，内置服务器继续处理语音。' : '发送后会请求内置聊天模型，回复可自动播放语音。') : $('mode').value === 'voice' ? '当前声音模型使用日语。语音准备好后，角色才会显示字幕并开口。' : '只显示文字，不生成语音。';
   $('voice-enabled').disabled = $('mode').value !== 'chat';
 }
 $('mode').onchange = modeHint;
-$('chat-character').onchange = modeHint;
 function tab(name) {
   for (const page of ['chat', 'settings']) { $(`${page}-page`).hidden = page !== name; $(`tab-${page}`).classList.toggle('selected', page === name); $(`tab-${page}`).setAttribute('aria-selected', String(page === name)); }
   if (name === 'chat' && document.hasFocus()) $('message').focus();
@@ -223,7 +193,6 @@ function tab(name) {
 $('tab-chat').onclick = () => tab('chat'); $('tab-settings').onclick = () => tab('settings');
 bridge.onTab(tab); bridge.onStop(() => { inputEpoch++; stopLocal(); });
 bridge.onMode(value => {
-  if (['plana', 'arona'].includes(value.character)) { $('chat-character').value = value.character; modeHint(); }
   document.body.classList.toggle('quick', value.quick);
   document.documentElement.classList.toggle('quick', value.quick);
   document.body.classList.toggle('compact', Boolean(value.quick && value.compact));
@@ -253,19 +222,18 @@ bridge.onTouch(async () => {
   } catch (e) { if (e.name !== 'AbortError') { lifetime.audioEnded(); say(e.message); } }
   finally { touchPlaying = false; }
 });
+const renderSurface = value => { document.documentElement.dataset.nativeGlass = String(Boolean(value.nativeGlass)); };
+bridge.onSurface?.(renderSurface);
 function renderSettings(value) {
-  $('chat-character').querySelector('[value=arona]').disabled = !value.duoEnabled;
-  if (!value.duoEnabled) $('chat-character').value = 'plana';
-  duo.configure(value);
-  document.documentElement.style.setProperty('--panel-opacity', value.panelOpacity ?? .96);
+  renderSurface(value);
+  document.documentElement.style.setProperty('--panel-opacity', value.panelOpacity ?? .34);
   if (document.activeElement !== $('voice-enabled')) $('voice-enabled').checked = value.chatVoice ?? true;
   for (const [id, key] of [['live-room','liveRoom'],['live-probability','liveProbability'],['live-interval','liveInterval']]) if (value[key] !== undefined && document.activeElement !== $(id)) $(id).value = value[key];
   $('live-vision').checked = value.liveVision ?? false;
   if (value.customApi) renderApi(value.customApi);
   subtitleTiming = { silentMaxMs: (value.subtitleSilentSeconds ?? 6) * 1000, audioTailMs: (value.subtitleTailSeconds ?? .8) * 1000 };
   for (const key of switches) $(key).checked = value[key];
-  for (const key of ['panelWidth', 'panelHeight', 'panelOpacity', 'renderScale', 'duoInterval', 'aronaWidth', 'aronaHeight', 'width', 'height', 'zoom', 'x', 'y', 'proactiveInterval', 'awarenessPollSeconds', 'proactiveCooldown', ...layoutKeys]) if (document.activeElement !== $(key)) $(key).value = value[key];
-  if (document.activeElement !== $('aronaZoom')) $('aronaZoom').value = Math.round(value.aronaZoom * 100);
+  for (const key of ['panelWidth', 'panelHeight', 'panelOpacity', 'renderScale', 'width', 'height', 'zoom', 'x', 'y', 'proactiveInterval', 'awarenessPollSeconds', 'proactiveCooldown', ...layoutKeys]) if (document.activeElement !== $(key)) $(key).value = value[key];
   if (document.activeElement !== $('zoom-percent')) $('zoom-percent').value = Math.round(value.zoom * 100);
   document.documentElement.style.setProperty('--dialog-font', value.dialogFontSize + 'px');
   values();
@@ -310,8 +278,6 @@ const configure = async patch => {
 for (const key of switches) $(key).onchange = () => configure({ [key]: $(key).checked });
 $('voice-enabled').onchange = () => configure({chatVoice:$('voice-enabled').checked});
 $('appearance-form').onsubmit = event => { event.preventDefault(); if (event.currentTarget.reportValidity()) configure(Object.fromEntries(['panelWidth', 'panelHeight', 'panelOpacity', 'renderScale'].map(key => [key, Number($(key).value)]))); };
-$('arona-layout-form').onsubmit = event => { event.preventDefault(); if (event.currentTarget.reportValidity()) configure({aronaWidth:Number($('aronaWidth').value), aronaHeight:Number($('aronaHeight').value), aronaZoom:Number($('aronaZoom').value)/100}); };
-$('duo-form').onsubmit = event => { event.preventDefault(); if (event.currentTarget.reportValidity()) configure({duoInterval:Number($('duoInterval').value)}); };
 $('initiative-form').onsubmit = event => { event.preventDefault(); if (event.currentTarget.reportValidity()) configure(Object.fromEntries(['proactiveInterval', 'awarenessPollSeconds', 'proactiveCooldown'].map(key => [key, Number($(key).value)]))); };
 $('pause-awareness').onclick = async () => { try { renderSettings(await bridge.pauseAwareness()); } catch (error) { $('settings-status').textContent = error.message; } };
 $('apply-layout').onclick = () => configure(Object.fromEntries(layoutKeys.map(key => [key, Number($(key).value)])));
@@ -346,7 +312,7 @@ async function initialize() {
 function initializeWithStatus() { initialize().catch(error => { $('online').textContent = '连接失败'; say(error.message + '；请右键角色选择重新连接云端。'); }); }
 bridge.onReconnect(initializeWithStatus); initializeWithStatus();
 window.addEventListener('keydown', event => { if (event.key === 'Escape') bridge.hide(); });
-window.addEventListener('pagehide', () => { clearInterval(duoTimer); duo.touch(); audio.dispose(); lifetime.cancel(); conversation.cancel(); if (objectURL) URL.revokeObjectURL(objectURL); });
+window.addEventListener('pagehide', () => { audio.dispose(); lifetime.cancel(); conversation.cancel(); if (objectURL) URL.revokeObjectURL(objectURL); });
 
 let feedbackRequestId;
 $('feedback-form').oninput=()=>{feedbackRequestId=null;};

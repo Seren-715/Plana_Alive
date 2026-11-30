@@ -32,15 +32,14 @@ test('disconnected monitors restore the character to a visible desktop without l
   assert.equal(visibleBounds({ ...defaults, windowX: -800, windowY: 50 }, displays).x, -800);
 });
 
-test('independent character layouts survive persistence and disconnected monitors', () => {
-  const { characterProfile, characterPatch, restoreSettings } = require('../settings.cjs');
-  const patch = characterPatch('arona', {width: 530, height: 780, zoom: 1.3, windowX: -800, windowY: 20});
-  const settings = restoreSettings(JSON.parse(JSON.stringify(validateSettings(patch))));
-  assert.equal(settings.width, defaults.width); assert.equal(settings.zoom, 1);
-  assert.equal(characterProfile(settings, 'arona').zoom, 1.3);
-  assert.equal(characterProfile(settings, 'plana').fixedCharacter, 'plana');
-  const displays = [{workArea:{x:0,y:0,width:1920,height:1080}}];
-  const recovered = visibleBounds(characterProfile(settings, 'arona'), displays);
-  assert.ok(recovered.x >= 0); assert.equal(recovered.width, 530);
-  for (const value of [{aronaWidth: 300.5}, {aronaHeight: 0}, {aronaZoom: 3}, {aronaWindowX: Infinity}, {aronaY: 2}]) assert.throws(() => validateSettings(value));
+test('rollback ignores companion preferences without discarding existing layout and startup settings', () => {
+  const {restoreSettings,loginItemSettings} = require('../settings.cjs');
+  const value = restoreSettings({duoEnabled:true,duoEvents:true,duoInterval:180,aronaWidth:700,aronaZoom:2,width:537,zoom:1.3,autoStart:true,panelOpacity:.96});
+  assert.equal(value.width,537); assert.equal(value.zoom,1.3); assert.equal(value.autoStart,true);
+  assert.equal(value.panelOpacity,.34); assert.equal('duoEnabled' in value,false); assert.equal('aronaWidth' in value,false);
+  assert.equal(restoreSettings({panelOpacity:.85}).panelOpacity,.85);
+  assert.equal(restoreSettings({panelOpacity:1}).panelOpacity,1);
+  assert.equal(restoreSettings({panelOpacity:.18}).panelOpacity,.18);
+  assert.equal(loginItemSettings(true,{PORTABLE_EXECUTABLE_FILE:'D:/Plana.exe'},'temp.exe').path,'D:/Plana.exe');
+  assert.throws(()=>validateSettings({duoEnabled:true}));
 });
