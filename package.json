@@ -14,11 +14,12 @@
     "build:android": "node android/scripts/build.mjs",
     "setup:next": "npm --prefix desktop-next ci",
     "start:next": "npm --prefix desktop-next run desktop",
-    "build:next": "npm --prefix desktop-next run package"
+    "build:next": "npm --prefix desktop-next run package",
+    "test:next": "npm --prefix desktop-next test"
   },
   "engines": {
     "node": ">=22.13.0"
   },
   "patchVersion": "0.3.8.020",
-  "nativeVersion": "0.4.0-alpha.4"
+  "nativeVersion": "0.4.0-alpha.46"
 }

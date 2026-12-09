@@ -35,3 +35,4 @@ export function speechSegments(answer) {
   if (speech.length !== reply.length) return [{ reply: answer.reply, speech: answer.speech }];
   return speech.map((text, i) => ({ reply: reply[i], speech: text }));
 }
+

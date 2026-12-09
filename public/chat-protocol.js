@@ -60,7 +60,7 @@ export function decodeChatResponse(content, character, previousEngagement, deskt
   const engagement = normalizeEngagement(data.engagement ?? {}, previousEngagement);
   if (Object.hasOwn(data, 'engagement') || previousEngagement) answer.engagement = engagement;
   if (Object.hasOwn(data, 'segments')) {
-    if (!Array.isArray(data.segments) || data.segments.length < 2 || data.segments.length > engagement.sentenceLimit) throw new Error(`segments 须含 2–${engagement.sentenceLimit} 组对应短句`);
+    if (!Array.isArray(data.segments) || data.segments.length < 1 || data.segments.length > engagement.sentenceLimit) throw new Error(`segments 须含 1–${engagement.sentenceLimit} 组对应短句`);
     answer.segments = data.segments.map(part => {
       if (!part || typeof part !== 'object' || Array.isArray(part) || Object.keys(part).some(key => !['reply', 'speech', 'control'].includes(key))) throw new Error('语句分段仅允许 reply、speech 和可选 control');
       for (const key of ['reply', 'speech']) if (typeof part[key] !== 'string' || !part[key].trim() || part[key].length > 240) throw new Error('每段文本须为 1–240 字');

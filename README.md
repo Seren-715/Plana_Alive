@@ -1,131 +1,124 @@
 <div align="center">
 
-# PLANA ALIVE
+<img src="docs/images/readme-banner.svg" alt="PLANA ALIVE — 让陪伴，留在日常里" width="100%" />
 
-### 让普拉娜走进你的日常
+**桌面陪伴 · 语音对话 · 情绪表达 · 直播互动**
 
-桌面陪伴 · 语音对话 · 双人互动 · 直播弹幕
+[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-9674D8?style=flat-square)](https://github.com/cm-ysqf/Plana_Alive/releases)
+[![Preview](https://img.shields.io/badge/Preview-0.4.0--alpha.46-E799C1?style=flat-square)](https://github.com/cm-ysqf/Plana_Alive/releases/tag/v0.4.0-alpha.46)
+[![Tauri](https://img.shields.io/badge/Tauri-2-24C8D8?style=flat-square)](desktop-next)
+[![Rust + React](https://img.shields.io/badge/Rust%20%2B%20React-TypeScript-697BC7?style=flat-square)](desktop-next/src)
 
-![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square)
-![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square)
-![Desktop version](https://img.shields.io/badge/Windows-v0.4.0--alpha.4-8B7CF8?style=flat-square)
-![Android version](https://img.shields.io/badge/Android-v0.2.1-67C9C1?style=flat-square)
-
-[功能介绍](#功能介绍) · [开始使用](#开始使用) · [开发指南](#开发指南) · [更新与反馈](#更新与反馈)
+[下载客户端](https://github.com/cm-ysqf/Plana_Alive/releases/tag/v0.4.0-alpha.46) · [观看演示](https://www.bilibili.com/video/BV1BPCiztEf4/) · [功能介绍](#她能做什么) · [开发指南](#从源码开始) · [反馈问题](https://github.com/cm-ysqf/Plana_Alive/issues)
 
 </div>
 
----
+## 老师，我在这里。
 
-**PLANA ALIVE** 是一个面向 Windows 与 Android 的 AI 角色陪伴项目。普拉娜可以在桌面上与你聊天、逐句回应并播放语音，通过表情、嘴型和动作表达当前情绪。
+**PLANA ALIVE** 将普拉娜带到你的桌面。她可以与你聊天、逐句说话，通过表情、嘴型与光环表达情绪；也可以在你忙碌时安静陪伴，进入 Q 版小憩，再带着光辉回到日常。
 
-你可以把她放在屏幕一角，调整成喜欢的大小；也可以开启阿罗娜的独立窗口，让两人一起陪伴工作、学习或直播。
+Windows 新版使用 **Rust + Tauri 2 + React + TypeScript**。独立角色窗口与控制面板各司其职：收起面板，陪伴仍在。
 
-## 功能介绍
-
-| 功能 | 体验 |
-| :--- | :--- |
-| **语音对话** | 回复按句显示和播放，字幕与嘴型配合语音推进。 |
-| **角色表现** | 根据语境调整表情、光环、嘴型和动作，支持鼠标跟随与摸头互动。 |
-| **双人陪伴** | Windows 上普拉娜与阿罗娜各用独立透明窗口，可分别拖动、缩放并保存布局。 |
-| **随机闲聊** | 可选两人主动接话；手动对话与直播优先，连续未获回应后安静等待。 |
-| **直播模式** | Windows 支持哔哩哔哩直播弹幕抽样回复，可选择允许读取画面。 |
-| **本机助手** | 可选基础查询与操作能力；Windows 与 Android 按各自平台提供支持。 |
-| **主动陪伴** | 可选环境感知和主动问话，支持频率、冷却与暂停设置。 |
-| **自定义 API** | 可切换自己的文本 API、模型与 Key，语音沿用兼容云端服务。 |
-| **个性化设置** | 调整窗口、角色大小、字幕、画质和互动方式；Windows 设置支持搜索。 |
-| **更新与反馈** | 检查版本与公告，提交使用反馈，符合条件的小补丁可静默安装。 |
-
-> 两个平台的能力有所不同：双人窗口、直播模式和 EXE 补丁更新属于 Windows 功能。阿罗娜目前共用普拉娜音色。
-
-## 开始使用
-
-### Windows
-
-新版 Windows 预览采用 **Rust + Tauri 2 + React**，提供通透玻璃界面、独立角色窗口、视觉描述、直播姬弹幕文本读取和可视化更新。开发与构建见 [新版 Windows 指南](desktop-next/README.md)。旧版 Electron 客户端继续保留。
-
-使用打包后的 **`PlanaAlive-0.4.0-alpha.4.exe`**，双击运行即可。
-
-1. 右键角色或托盘图标，打开消息与设置面板。
-2. 靠近角色调出输入框，输入文字后按回车发送。
-3. 在“双人陪伴”中开启阿罗娜，分别调整两人的位置和大小。
-4. 按需开启本机助手、主动陪伴或直播模式。
-
-角色布局和偏好会自动保存。详细操作见 [Windows 使用说明](docs/windows-client.md)。
-
-### Android
-
-安卓测试版支持 **Android 8.0 及以上**，提供应用内对话、悬浮角色、语音播放、日志上传及可选手机助手。
-
-悬浮显示、通知及环境感知按功能需要申请系统权限。安装和构建说明见 [Android 使用说明](android/README.md)。
-
-## 开发指南
-
-本仓库提供 Windows 与 Android 客户端源码。聊天、语音、反馈与更新需要兼容的云端服务。
-
-### 环境要求
-
-| 目标 | 环境 |
-| :--- | :--- |
-| Windows 开发 | Windows 10/11 x64、Node.js 22.13+、npm |
-| Android 构建 | Node.js、JDK 17+、Android SDK Platform 35、Build Tools 35.0.0 |
-
-在已配置运行环境的项目中执行：
-
-```powershell
-# 安装桌面依赖
-npm run setup
-
-# 准备客户端并启动
-npm run prepare-ui
-npm start
-
-# 构建 Windows 单文件 EXE
-npm run build
-
-# 运行客户端测试
-npm test
-```
-
-Windows 构建产物位于 `desktop/release/0.3.8/portable/`。安卓构建步骤见 [android/README.md](android/README.md)。
-
-### 项目结构
-
-```text
-PLANA ALIVE
-├── desktop/       Windows 窗口、设置、互动与构建
-├── android/       Android 应用、悬浮服务与手机交互
-├── public/        共享渲染、音频、字幕和对话逻辑
-├── prompts/       内置角色提示词
-├── docs/          功能说明与接口文档
-└── test/          共享客户端测试
-```
-
-<details>
-<summary><strong>云端对接与测试说明</strong></summary>
-
-Windows 服务入口配置位于 `desktop/main.cjs` 的 `CLOUD` 常量；自定义文本 API 也可在软件设置中配置。自己的文本接口仍需配合兼容云端完成语音与协议处理。
-
-客户端使用状态与事件、聊天、TTS、反馈和更新接口。协议说明见 [对话协议](docs/chat-protocol.md)，本机能力见 [桌面助手说明](docs/desktop-agent.md)。
-
-`npm test` 检查共享客户端与桌面单元测试；其中两项需要完整服务端的整合测试在此仓库明确跳过。部分 Electron 集成检查需要完成本地环境配置，连接实际云端的检查会产生服务请求。
-
-</details>
-
-## 更新与反馈
-
-- **`main`**：同步当前客户端源码，便于浏览和获取。
-- **`Pre-Release`**：持续迭代和功能更新。
-- **版本规则**：如 `0.3.8.018`，末尾三位表示小补丁序号。
-- **客户端更新**：启动时检查版本与公告；更新包验证签名和 SHA256，符合条件的小补丁静默安装。
-- **反馈流程**：软件内提交 → 云端分析与总结 → 管理员审核 → 采纳项进入更新队列。
-
-目前尚未授予开源许可证（`UNLICENSED`）。
-
----
+## 看看她的日常
 
 <div align="center">
 
-**老师，今天也请多关照。**
+[![点击观看 PLANA ALIVE B 站演示](docs/images/video-cover.svg)](https://www.bilibili.com/video/BV1BPCiztEf4/)
+
+**点击封面，在哔哩哔哩观看演示** · `BV1BPCiztEf4`
+
+</div>
+
+GitHub README 不支持内嵌 iframe 播放。上方封面可直接打开视频；另提供带播放器的 [独立演示页](docs/demo.html)，通过本地 HTTP 服务或支持 HTML 的网站打开即可播放。
+
+<details>
+<summary>展开查看软件界面</summary>
+
+![PLANA ALIVE 深色界面](docs/images/desktop-preview.png)
+
+</details>
+
+## 她能做什么
+
+| 日常 | 体验 |
+| :--- | :--- |
+| **桌面上的陪伴** | 独立透明角色窗口、悬停输入、置顶与穿透、自定义尺寸和位置；关闭面板后仍可互动。 |
+| **有情绪的回应** | 表情、嘴型、光环随回复联动；字幕随分句语音显示，减少长段等待。 |
+| **安静与唤醒** | Q 版小憩、普通形态切换和光辉过渡；开发者模式可直接预览动画。 |
+| **自己的 AI 通道** | 文本、视觉、语音分别配置 API 地址、模型及 Key；文本校验和角色控制在本机处理。 |
+| **理解当前场景** | 可选窗口文字读取与视觉摘要，把画面解释交给回复模型；本机助手默认关闭。 |
+| **直播中的互动** | Windows 支持哔哩哔哩直播姬弹幕窗口读取，面向弹幕回应，可选画面理解。 |
+| **顺手的界面** | 浅色 / 深色模式、通透侧栏、主题色与缩放；普拉娜点击光环、随鼠标移动的拖痕均可调。 |
+| **持续改进** | 公告、更新检查、下载与升级、反馈入口、诊断导出。 |
+
+### 最近的细节更新
+
+- **普拉娜点击特效**：淡紫圆盘、粉白圆环与二次光晕；默认尺寸更小。
+- **鼠标移动拖痕**：无需长按；浅色青蓝、深色淡紫，停止移动后自然消退。
+- **外观 → 鼠标特效**：独立开关、光环大小、拖痕粗细与停留时间，设置自动保存。
+- **全界面覆盖**：面板、弹窗与同源内嵌页面共享特效，保持正常输入和控件操作。
+
+## 开始使用
+
+1. 在 [v0.4.0-alpha.46 Release](https://github.com/cm-ysqf/Plana_Alive/releases/tag/v0.4.0-alpha.46) 下载 `PlanaAlive-0.4.0-alpha.46-Next.exe`。
+2. 在 Windows 上运行程序。需要 **Microsoft Edge WebView2 Runtime**；缺少时请先安装微软官方运行时。
+3. 打开 **连接与服务**，按需配置文本、视觉和语音通道。Key、模型权限与服务可用性由所选服务商决定。
+4. 在 **桌面与角色** 调整位置和大小，在 **外观与感受** 设置主题与鼠标特效。
+
+> 当前是 **预发布版本**。Windows 新架构仍在迭代，建议保留原配置备份。仓库中的 Android 客户端独立维护，此次 Release 仅提供 Windows 程序。
+
+### 数据与权限
+
+本机助手默认关闭。读取窗口、截图和执行本机操作前按功能请求授权；请在分享画面前隐藏敏感内容。选择自定义服务后，请求会发送到你填写的服务地址。Windows 客户端使用系统 DPAPI 保存服务密钥，**不要将 Key 写入仓库或反馈内容**。
+
+## 从源码开始
+
+**准备环境**：Windows 10 / 11、Node.js 22.13+、Rust MSVC 工具链、Visual Studio C++ Build Tools，以及 WebView2 Runtime。
+
+```powershell
+git clone --branch Pre-Release https://github.com/cm-ysqf/Plana_Alive.git
+cd Plana_Alive
+npm ci --prefix desktop-next
+npm run desktop --prefix desktop-next
+```
+
+构建 Windows 可执行文件：
+
+```powershell
+npm run package --prefix desktop-next
+```
+
+输出：`desktop-next/src-tauri/target/release/plana-alive-next.exe`。
+
+检查前端与核心逻辑：
+
+```powershell
+npm run build --prefix desktop-next
+npm test --prefix desktop-next
+```
+
+<details>
+<summary>项目结构</summary>
+
+| 目录 | 内容 |
+| :--- | :--- |
+| [`desktop-next/`](desktop-next) | Windows 新版：Rust 原生服务、React 界面和客户端构建脚本 |
+| [`desktop/`](desktop) | 旧版 Electron 客户端与兼容模块 |
+| [`android/`](android) | Android 客户端及开发说明 |
+| [`public/`](public) | 角色渲染、对话协议与共享前端模块 |
+| [`prompts/`](prompts) | 角色提示词 |
+| [`docs/`](docs) | 功能说明与版本记录 |
+
+</details>
+
+## 一起让她更好
+
+欢迎在 [Issues](https://github.com/cm-ysqf/Plana_Alive/issues) 提交建议或问题。反馈时注明**版本、Windows 版本、复现步骤和预期结果**；必要时附上应用内导出的诊断日志，并检查其中没有私人信息。
+
+预发布开发在 `Pre-Release` 分支进行。提交改动前，请运行相关检查，并说明改动对角色交互、语音或窗口行为的影响。
+
+<div align="center">
+
+**让陪伴，留在日常里。**
 
 </div>

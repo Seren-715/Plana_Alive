@@ -5,6 +5,7 @@ import { ExpressivePose } from './expressive-pose.js';
 import { SpeechPerformance, closedMouthFor } from './speech-performance.js';
 import { DesktopInteraction } from './desktop-interaction.js';
 import { createAtlasManager, stabilizeClothing, renderDimensions } from './render-quality.js';
+import { hitRenderedCharacter } from './hit-region.js';
 export class PresenterRenderer {
   constructor(canvas, report) {
     this.canvas = canvas;
@@ -87,10 +88,18 @@ export class PresenterRenderer {
     }
   }
 
+  hitTest(x,y,padding=8) { return hitRenderedCharacter(this.canvas,this.gl,x,y,padding); }
+
   action(action) {
+    if(this.transitionActive&&(action==='blink'||action==='pat'))return;
     if (action === 'blink') this.blink();
     if (action === 'pat' && this.active) {
       const a = this.active;
+      // Blink and look-end tracks sit above pat and also write the eyelids.
+      // Remove them before closing the eyes so they cannot briefly reopen them.
+      for (const track of [2, 5, 6]) a.animation.clearTrack(track);
+      a.looking = false;
+      this.blinkUntil = 0;
       if (a.skeleton.data.findAnimation('Pat_01_M')) a.animation.setAnimation(3, 'Pat_01_M', false);
       if (a.skeleton.data.findAnimation('Pat_01_A')) a.animation.setAnimation(4, 'Pat_01_A', false);
       this.patUntil = performance.now() + 1600;
@@ -103,12 +112,28 @@ export class PresenterRenderer {
     }
   }
 
+  resetForWake() {
+    const a=this.active;if(!a)return;
+    // A suspended blink/pat/look clip must not survive into the arriving pose.
+    // Preserve the idle track's time, rather than restarting the whole character.
+    a.semantic.restore();
+    for(const track of [2,3,4,5,6])a.animation.clearTrack(track);
+    a.petHeld=false;a.looking=false;
+    this.desktop.pointer=null;this.desktop.petHeld=false;
+    this.desktop.petTarget=0;this.desktop.petValue=0;
+    this.blinkUntil=0;this.patUntil=0;this.nextBlink=performance.now()+2400;
+    this.expressivePose.reset();
+    a.skeleton.setToSetupPose();a.animation.apply(a.skeleton);
+    if(a.eye&&a.eyeBase){a.eye.x=a.eyeBase.x;a.eye.y=a.eyeBase.y;}
+    a.skeleton.updateWorldTransform();
+  }
+
   blink() {
-    if (!this.active) return;
+    if (!this.active || this.patUntil || this.transitionActive) return;
     const a = this.active;
     if (a.skeleton.data.findAnimation('Eye_Close_01')) {
       a.animation.setAnimation(2, 'Eye_Close_01', false);
-      this.blinkUntil = performance.now() + 160;
+      this.blinkUntil = performance.now() + a.skeleton.data.findAnimation('Eye_Close_01').duration * 1000;
     }
   }
 
@@ -118,7 +143,8 @@ export class PresenterRenderer {
     this.lastFrame = now;
     if (this.suspended || !this.active || !this.state || this.gl.isContextLost()) return;
     const phaseState = this.performance.sample(this.state, now);
-    const interactive = this.desktop.sample(phaseState, this.regions, dt);
+    const sampled = this.desktop.sample(phaseState, this.regions, dt);
+    const interactive = this.transitionActive ? {...sampled,gazeX:0,gazeY:0,desktopPetHeld:false,desktopPetOffset:0,desktopLooking:false} : sampled;
     const a = this.active, state = { ...this.expressivePose.sample(interactive, dt), desktopPetHeld: interactive.desktopPetHeld, desktopPetOffset: interactive.desktopPetOffset, desktopLooking: interactive.desktopLooking }, gl = this.gl, canvas = this.canvas;
     if (Boolean(state.desktopPetHeld) !== Boolean(a.petHeld)) {
       a.petHeld = Boolean(state.desktopPetHeld);
@@ -144,19 +170,21 @@ export class PresenterRenderer {
     if (a.expression !== state.expression) {
       a.animation.setAnimation(1, state.expression, true); a.expression = state.expression;
     }
-    if (now >= this.nextBlink) { this.blink(); this.nextBlink = now + 3300 + Math.random() * 3500; }
+    if (!this.transitionActive && now >= this.nextBlink) { this.blink(); this.nextBlink = now + 3300 + Math.random() * 3500; }
     if (this.blinkUntil && now > this.blinkUntil) { a.animation.setEmptyAnimation(2, .12); this.blinkUntil = 0; }
     if (this.patUntil && now > this.patUntil) {
       for (const [track, name] of [[3, 'PatEnd_01_M'], [4, 'PatEnd_01_A']]) {
         if (a.skeleton.data.findAnimation(name)) { a.animation.setAnimation(track, name, false); a.animation.addEmptyAnimation(track, .2, .5); }
       }
       this.patUntil = 0;
+      this.nextBlink = now + 3300 + Math.random() * 3500;
     }
     a.semantic.restore();
     a.mouthSlot.bone.scaleY = a.mouthSlot.bone.data.scaleY;
     a.animation.update(dt); a.animation.apply(a.skeleton);
     stabilizeClothing(a.skeleton, a.character);
-    if (a.touch && this.desktop.enabled) a.touch.y = a.touch.data.y + (state.desktopPetOffset || 0);
+    // Positive local Y moves the face left in these rigs; account for screen mirroring.
+    if (a.touch && this.desktop.enabled) a.touch.y = a.touch.data.y - (state.desktopPetOffset || 0) * (state.flip ? -1 : 1);
     a.semantic.apply(a.skeleton,state,dt);
     // Touch_Eye has axis inversion in the original rig too. These are gentle offsets.
     if (a.eye) { a.eye.x = a.eyeBase.x + state.gazeY * 26; a.eye.y = a.eyeBase.y - state.gazeX * 45; }
@@ -195,7 +223,7 @@ export class PresenterRenderer {
     if (a.frameCount % 15 === 0) {
       canvas.dataset.modelRect = JSON.stringify(this.regions.model); canvas.dataset.headRect = JSON.stringify(this.regions.head);
       Object.assign(canvas.dataset, { character: a.character, expression: a.expression,
-        desktopPetHeld: String(Boolean(state.desktopPetHeld)), desktopPetOffset: String(state.desktopPetOffset || 0),
+        transitionActive: String(Boolean(this.transitionActive)), desktopPetHeld: String(Boolean(state.desktopPetHeld)), desktopPetOffset: String(state.desktopPetOffset || 0),
         halo:state.halo || 'auto', headTilt:String(state.headTilt || 0), emotion:state.emotion || 'custom',
         mouth: a.mouthSlot.attachment?.name || '', speechPhase:state.speechPhase,
         speechMouths:[...a.speechMouths].join(','), speechPhases:a.speechPhases.join(','), frameCount: String(a.frameCount),

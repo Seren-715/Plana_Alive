@@ -23,9 +23,26 @@ test('sentence boundaries preserve commas, decimals, closing quotes and final fr
 test('paired translations are validated; legacy unequal sentences stay together', () => {
   assert.deepEqual(decodeChatResponse(JSON.stringify(answer), 'plana').segments, segments);
   assert.throws(() => decodeChatResponse(JSON.stringify({ ...answer, reply: '被替换' }), 'plana'), /一致/);
-  assert.throws(() => decodeChatResponse(JSON.stringify({ ...answer, segments: [segments[0]] }), 'plana'), /2–4/);
+  assert.throws(() => decodeChatResponse(JSON.stringify({ ...answer, segments: [] }), 'plana'), /1–4/);
   assert.throws(() => decodeChatResponse(JSON.stringify({ ...answer, segments: [{ ...segments[0], control: {mouth:1} }, segments[1]] }), 'plana'), /控制字段/);
   assert.deepEqual(speechSegments({ reply: '一句。', speech: '二つ。文です。' }), [{ reply: '一句。', speech: '二つ。文です。' }]);
+});
+
+test('one valid segment is decoded and played once with its matching subtitle',async()=>{
+  const single={...answer,...segments[0],segments:[segments[0]]};
+  const decoded=decodeChatResponse(JSON.stringify(single),'plana');
+  assert.deepEqual(speechSegments(decoded),[segments[0]]);
+  const spoken=[],subtitles=[];
+  const conversation=new Conversation({
+    request:async(route,body)=>route==='/api/chat'?decoded:body.text,
+    prepare:async()=>{},stop:()=>{},status:()=>{},reply:()=>{},
+    pose:async value=>{if(value.subtitle)subtitles.push(value.subtitle);},
+    play:async(value,_signal,onStarted)=>{spoken.push(value);await onStarted();}
+  });
+  await conversation.run('你好','plana',true);
+  assert.deepEqual(spoken,[single.speech]);assert.deepEqual(subtitles,[single.reply]);
+  assert.throws(()=>decodeChatResponse(JSON.stringify({...single,segments:Array(5).fill(segments[0])}),'plana'),/1–4/);
+  assert.throws(()=>decodeChatResponse(JSON.stringify({...single,segments:[{...segments[0],speech:' '}]}),'plana'),/1–240/);
 });
 
 test('sentence controls use the same rig constraints and legacy segments remain unchanged',()=>{
@@ -68,3 +85,4 @@ test('one chat generation uses paired subtitles and prefetch without adding paus
   assert.ok(events.findIndex(e => e[0] === '/api/tts' && e[1] === segments[1].speech) < events.findIndex(e => e[0] === 'end'));
   assert.equal(events.filter(e => e[0] === 'play').length, 2);
 });
+

@@ -1,4 +1,8 @@
 :root{font-family:'Segoe UI Variable','Segoe UI','Microsoft YaHei UI',sans-serif;color:#403342;font-synthesis:none;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;font-size:15px;background:transparent;font-weight:400}
+/* Treat the interface as desktop controls: dragging labels must not select
+   text. Editable fields and document-like content retain normal copying. */
+body{-webkit-user-select:none;user-select:none}
+input,textarea,[contenteditable=true],.message p,.feedback-content,.trace-entry pre{-webkit-user-select:text;user-select:text}
 *{box-sizing:border-box}html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{cursor:default;opacity:.42}button,select,input,textarea{-webkit-app-region:no-drag}button{color:inherit}button,textarea,input,select{outline:none}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #c84293;outline-offset:3px}button{transition:background .18s,transform .18s,box-shadow .18s}button:active:not(:disabled){transform:scale(.97)}[hidden]{display:none!important}svg{flex:none}input,textarea{caret-color:#c62f8b}::selection{background:#ebafd3;color:#63224a}
 .app-shell{--accent:#c83d91;--muted:#968595;--line:#95678317;display:flex;width:100%;height:100%;overflow:hidden;border:1px solid #ffffffad;border-radius:22px;background:linear-gradient(125deg,#f8edf520,#fff9fc12 65%,#f9dcea26),rgba(255,246,252,var(--glass-opacity));box-shadow:inset 0 1px 0 #fff9;position:relative}
 .web-preview{background:radial-gradient(ellipse at 2% 0%,#f3c5e1a3,transparent 40%),radial-gradient(ellipse at 98% 100%,#f2d7efa8,transparent 48%),#f8f5f8}
@@ -61,6 +65,7 @@ button{transition:background 140ms ease,color 140ms ease,border-color 140ms ease
 html[data-surface=bubble],html[data-surface=bubble] body{background:transparent;pointer-events:none}
 .floating-bubble{position:relative;margin:12px;padding:8px 11px;background:#fffdf8f7;border:1px solid #d5cddd;border-radius:19px;color:#363141;line-height:1.5;box-shadow:0 3px 10px #201a2c22;overflow:visible;text-align:left}
 .floating-bubble>span{max-height:none}
+.floating-bubble:after{top:calc(50% - 7px)}
 .floating-bubble.side-left:after{left:auto;right:-8px;transform:rotate(225deg)}
 .floating-bubble.side-above:after{top:auto;bottom:-8px;left:calc(50% - 7px);transform:rotate(-45deg)}
 .floating-bubble.side-below:after{top:-8px;left:calc(50% - 7px);transform:rotate(135deg)}
@@ -70,3 +75,30 @@ html[data-surface=bubble],html[data-surface=bubble] body{background:transparent;
 .update-shade{z-index:100}.update-dialog{width:min(620px,calc(100vw - 48px));max-height:85vh;overflow:auto}.update-heading{display:flex;justify-content:space-between;gap:18px;align-items:flex-start}.update-heading h2{margin-top:12px}.update-version{display:flex;align-items:center;gap:12px;color:#84617b;font-size:13px}.update-version strong{color:#934f7b}.update-announcement{border-top:1px solid #d8aec83d;margin-top:18px;padding-top:12px}.update-announcement h3{font-size:14px;font-weight:500}.update-footnote{font-size:12px;line-height:1.8;color:#7a6070}.update-progress{margin:20px 0;padding:16px;border:1px solid #fff9;border-radius:14px;background:#fff7fc9c}.update-progress>div{display:flex;justify-content:space-between;font-size:13px}.update-progress span{display:flex;align-items:center;gap:8px}.update-progress progress{width:100%;height:8px;accent-color:#c269a0;margin:12px 0}.update-progress small{font-size:11px;color:#7d6475}.update-error{font-size:13px;color:#a34162;line-height:1.7}.update-dialog .feature-actions{flex-wrap:wrap;justify-content:flex-end}.update-dialog .announcement-copy{white-space:pre-wrap;overflow-wrap:anywhere}
 
 .character-composer{right:auto;bottom:auto;translate:none;transform:none;box-sizing:border-box;overflow:hidden;animation:composer-appear 150ms ease-out both}.character-composer input{font-size:inherit}@keyframes composer-appear{from{opacity:0}to{opacity:1}}
+
+.diagnostics-export>span{flex:1 1 240px;min-width:0;overflow-wrap:anywhere;font-size:13px;line-height:1.7;color:#715469;user-select:text}.diagnostics-export>button{flex-shrink:0}
+
+.character-menu{overflow-y:auto;box-sizing:border-box;min-width:0}.character-menu hr{border:0;border-top:1px solid #d8b9cd80;margin:4px}.character-menu button:disabled{opacity:.5}.shortcut-check{width:15px;min-width:15px;display:inline-flex}.shortcut-list{display:grid;gap:6px;margin:12px 0}.shortcut-row{display:flex;align-items:center;gap:6px}.shortcut-row>span{flex:1}.shortcut-row .button{padding:7px;min-height:32px}
+
+.feedback-ticket{border-top:1px solid #d5b8ca88;margin-top:18px;padding-top:12px}.feedback-ticket h3{font-size:15px}.feedback-content,.trace-entry pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}.feedback-history{margin:12px 0;padding-left:12px;border-left:2px solid #c992b4}.dialog-backdrop{position:fixed;inset:0;z-index:99;background:#49304466;display:grid;place-items:center;padding:24px}.feedback-result-dialog{width:min(760px,94vw);max-height:85vh;overflow:auto;background:#fff6fd}.trace-entry{padding:14px 0;border-top:1px solid #d5b8ca88}.trace-entry summary{cursor:pointer;font-size:13px}.trace-entry pre{max-height:600px;overflow:auto;font-size:12px}.trace-entry small{display:block;margin-top:12px;color:#795d70}
+
+.feature-form textarea{border:1px solid #d5b8ca88;border-radius:9px;padding:10px 12px;background:#ffffffa6;color:#4a3546;min-width:0;resize:vertical}.feedback-result-dialog .feature-status{overflow-wrap:anywhere}
+
+.live-user-rule{padding:12px;border:1px solid var(--border,#d9dce4);border-radius:10px;margin-bottom:10px}.live-user-rule>div:first-child{display:flex;justify-content:space-between;gap:12px;overflow-wrap:anywhere}.live-user-rule p{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}.live-user-rule span{font-size:12px;white-space:nowrap;opacity:.7}
+
+/* Keep both drawings alive during the crossfade; pause the hidden renderer after it. */
+.character-original{opacity:1;transition:none}
+.character-original.resting{opacity:0;pointer-events:none}
+.character-surface canvas.character-rest{position:absolute;aspect-ratio:1;opacity:0;pointer-events:none;transition:none}
+.character-surface canvas.character-rest.active{opacity:1;pointer-events:auto}
+.character-rest-hint{position:absolute;top:8px;left:50%;transform:translateX(-50%);font-size:11px;color:#71596c;background:#fff5f8e8;border:1px solid #fff9;border-radius:12px;padding:3px 9px;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity 150ms}
+.character-surface.is-resting:hover .character-rest-hint{opacity:1}
+.character-surface.is-resting .character-chat-status{top:40px;bottom:auto}
+.feedback-evidence{border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}.feedback-evidence h3{margin:0 0 10px}.feedback-evidence p,.feedback-evidence small{font-size:12px;line-height:1.8}.feedback-form .feedback-evidence .setting-row{flex-direction:row;align-items:center;justify-content:space-between;gap:16px}.feedback-evidence .setting-row span{min-width:0}.feedback-evidence .setting-row small{display:block;margin-top:6px}.feedback-form .feedback-evidence input.switch{padding:0;flex-shrink:0}.feedback-evidence-preview{margin:12px 0;max-width:100%;min-width:0}.feedback-evidence-preview pre{max-height:340px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;padding:12px;background:#ffffff90;border-radius:8px}
+.app-shell .page-feedback>.settings-stack{grid-template-columns:minmax(0,1fr)}
+.app-shell .feedback-evidence .setting-row small{display:block;-webkit-line-clamp:unset;overflow:visible}
+.app-shell .feedback-evidence .switch{height:18px;min-height:18px;max-height:18px;width:29px;min-width:29px;padding:0}
+.app-shell .feedback-evidence-preview pre{background:var(--panel,#17131e);color:var(--ink,#eee7f1);border:1px solid var(--border,#ffffff20)}
+
+.character-surface canvas.character-teleport{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
+.character-surface.is-teleporting [data-character-ui]{visibility:hidden;pointer-events:none}

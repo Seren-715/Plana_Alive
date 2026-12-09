@@ -67,6 +67,9 @@ pub fn redact(text: &str) -> String {
     for pattern in [
         r"(?i)\b(?:sk-[a-z0-9_-]{8,}|Bearer\s+\S+|(?:api[_-]?key|token|password|密码|口令)\s*[:=：]\s*\S+)",
         r"https?://\S+",
+        r"\b1[3-9][0-9]{9}\b",
+        r"\b[0-9]{17}[0-9Xx]\b",
+        r"(?i)[A-Z]:\\Users\\[^\\\s]+",
         r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
     ] {
         text = regex::Regex::new(pattern)
@@ -101,14 +104,28 @@ pub fn foreground() -> Option<Observation> {
             return None;
         }
         CloseDesktop(desktop);
-        let hwnd = GetForegroundWindow();
+        let mut hwnd = GetForegroundWindow();
         if hwnd.is_null() {
             return None;
         }
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid == std::process::id() {
-            return None;
+            // The input panel owns focus when a message is sent. Select the
+            // nearest external application beneath it, only during this read.
+            // Reading its contents still requires the explicit consent below.
+            let mut selected = false;
+            for _ in 0..256 {
+                hwnd = GetWindow(hwnd, GW_HWNDNEXT);
+                if hwnd.is_null() { return None; }
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid != std::process::id() && IsWindowVisible(hwnd) != 0
+                    && IsIconic(hwnd) == 0 && GetWindowTextLengthW(hwnd) > 0 {
+                    selected = true;
+                    break;
+                }
+            }
+            if !selected { return None; }
         }
         let mut title = [0u16; 512];
         let len = GetWindowTextW(hwnd, title.as_mut_ptr(), 512);
@@ -164,6 +181,7 @@ pub async fn desktop_context(
     window: WebviewWindow,
     state: State<'_, Runtime>,
     read_text: bool,
+    background: Option<bool>,
 ) -> Result<Value, String> {
     authorize(&window)?;
     let settings = state.settings.lock().unwrap().clone();
@@ -173,20 +191,17 @@ pub async fn desktop_context(
         *state.observation.lock().unwrap() = None;
         return Ok(Value::Null);
     }
-    let sample = foreground();
-    if sample.is_none() && !own_foreground() {
-        *state.observation.lock().unwrap() = None;
-    }
-    // Keep the most recent external window when the user switches to the chat panel.
-    if let Some(sample) = sample {
-        *state.observation.lock().unwrap() = Some(sample);
-    }
-    let (handle, pid, mut value) = match state.observation.lock().unwrap().as_ref() {
-        Some(o) if now().saturating_sub(o.value["at"].as_u64().unwrap_or(0)) < 300000 => {
-            (o.handle, o.pid, o.value.clone())
-        }
-        _ => return Ok(Value::Null),
+    if !read_text {return Ok(Value::Null)}
+    let sample=foreground();
+    if sample.is_none()&&!own_foreground(){*state.observation.lock().unwrap()=None;return Ok(Value::Null)}
+    if let Some(sample)=sample{*state.observation.lock().unwrap()=Some(sample);}
+    let (handle,pid,mut value)=match state.observation.lock().unwrap().as_ref(){
+        Some(o) if now().saturating_sub(o.value["at"].as_u64().unwrap_or(0))<300000=>(o.handle,o.pid,o.value.clone()),
+        _=>return Ok(Value::Null)
     };
+    if background.unwrap_or(false)&&!privacy::background_allowed(&settings,false){return Err("后台环境感知授权已关闭".into())}
+    if !background.unwrap_or(false) {privacy::confirm(&window,&state,"读取当前窗口信息与可见文字",&format!("目标窗口：{} · {}。包含应用名称、窗口标题，以及启用后可读的正文；仅本次读取，后续读取重新询问。",value["app"].as_str().unwrap_or(""),value["title"].as_str().unwrap_or(""))).await?;}
+    {let current=state.settings.lock().unwrap();if !current["agentEnabled"].as_bool().unwrap_or(false)||!current["awarenessEnabled"].as_bool().unwrap_or(false){return Err("本机感知已关闭".into())}}
     if read_text && settings["windowTextEnabled"].as_bool().unwrap_or(false) {
         let script = include_str!("window-text.ps1")
             .replace("__WINDOW_HANDLE__", &handle.to_string())
@@ -275,12 +290,14 @@ pub async fn desktop_tool(
     if text.len() > 2048 || text.chars().any(char::is_control) {
         return Err("工具参数无效".into());
     }
+    if name!="time" {privacy::confirm(&window,&state,&format!("本机工具：{name}"),&format!("参数：{}。文件列表可能暴露文件名；进程与系统信息可能暴露正在使用的软件与电脑配置。网页请求会向目标网站发送您的 IP。",args.to_string())).await?;}
+    if !state.settings.lock().unwrap()["agentEnabled"].as_bool().unwrap_or(false){return Err("本机助手已关闭".into())}
     let query_script=match name.as_str(){
         "time"=>return Ok(json!({"iso":chrono::Utc::now().to_rfc3339(),"local":chrono::Local::now().to_rfc3339()})),
         "system_info"=>Some("$c=Get-CimInstance Win32_Processor|Select-Object -First 1;$o=Get-CimInstance Win32_OperatingSystem;@{platform='win32';architecture=$env:PROCESSOR_ARCHITECTURE;release=$o.Version;cpu=$c.Name;logicalCores=[Environment]::ProcessorCount;totalMemoryGiB=[math]::Round($o.TotalVisibleMemorySize/1MB,2);availableMemoryGiB=[math]::Round($o.FreePhysicalMemory/1MB,2)}|ConvertTo-Json -Compress"),
         "disk_space"=>Some("@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,Size,FreeSpace)|ConvertTo-Json -Compress"),
         "processes"=>Some("@(Get-Process|Sort-Object WorkingSet64 -Descending|Select-Object -First 15 ProcessName,@{n='memoryMiB';e={[math]::Round($_.WorkingSet64/1MB,1)}})|ConvertTo-Json -Compress"),
-        "list_files"=>{let path=folder(&app,text)?;let entries=fs::read_dir(path).map_err(|_|"无法读取文件夹")?;let mut names=Vec::new();let mut count=0;for e in entries.flatten(){count+=1;if names.len()<40{names.push(json!({"name":e.file_name().to_string_lossy().chars().take(160).collect::<String>(),"type":if e.file_type().is_ok_and(|t|t.is_dir()){"folder"}else{"file"}}));}}return Ok(json!({"folder":text,"entries":names,"total":count,"truncated":count>40}));},
+        "list_files"=>{let path=folder(&app,text)?;let entries=fs::read_dir(path).map_err(|_|"无法读取文件夹")?;let mut names=Vec::new();let mut count=0;for e in entries.flatten(){count+=1;if names.len()<40{names.push(json!({"name":redact(&e.file_name().to_string_lossy()).chars().take(160).collect::<String>(),"type":if e.file_type().is_ok_and(|t|t.is_dir()){"folder"}else{"file"}}));}}return Ok(json!({"folder":text,"entries":names,"total":count,"truncated":count>40}));},
         "open_folder"=>{open(&folder(&app,text)?.to_string_lossy())?;return Ok(json!({"opened":text}));},
         "open_app"=>{let target=match text{"calculator"=>"calc.exe","notepad"=>"notepad.exe","explorer"=>"explorer.exe","task_manager"=>"taskmgr.exe","settings"=>"ms-settings:",_=>return Err("程序不在允许列表".into())};let target=if target.ends_with(".exe") {let windows=std::env::var("SystemRoot").unwrap_or_else(|_|"C:\\Windows".into());format!("{windows}\\{}{target}",if target=="explorer.exe"{""}else{"System32\\"})}else{target.into()};open(&target)?;return Ok(json!({"launched":text}));},
         "open_url"=>{let url=super::web::public_url(text)?;open(url.as_str())?;return Ok(json!({"opened":url.as_str(),"notice":"网页已打开；需要正文请继续调用 read_web"}));},
@@ -413,12 +430,26 @@ pub fn own_foreground() -> bool {
 }
 
 #[tauri::command]
-pub fn desktop_presence(window: WebviewWindow) -> Result<Value, String> {
+pub fn desktop_presence(window: WebviewWindow, state:State<Runtime>) -> Result<Value, String> {
     authorize(&window)?;
-    Ok(match foreground() {
-        Some(o) => {
-            json!({"available":true,"fullscreen":o.value["fullscreen"],"idleSeconds":o.value["idleSeconds"]})
-        }
-        None => json!({"available":false}),
-    })
+    if !state.settings.lock().unwrap()["agentEnabled"].as_bool().unwrap_or(false){return Ok(json!({"available":false}))}
+    // Presence only reads geometry and idle time; it never reads titles, process names or text.
+    #[cfg(windows)]unsafe{
+        use windows_sys::Win32::{Foundation::RECT,Graphics::Gdi::*,System::{StationsAndDesktops::*,SystemInformation::*},UI::{Input::KeyboardAndMouse::*,WindowsAndMessaging::*}};
+        let desktop=OpenInputDesktop(0,0,DESKTOP_READOBJECTS);if desktop.is_null(){return Ok(json!({"available":false}))}CloseDesktop(desktop);
+        let hwnd=GetForegroundWindow();if hwnd.is_null(){return Ok(json!({"available":false}))}
+        let mut info:MONITORINFO=std::mem::zeroed();info.cbSize=std::mem::size_of::<MONITORINFO>() as u32;let mut rect:RECT=std::mem::zeroed();
+        let fullscreen=GetWindowRect(hwnd,&mut rect)!=0&&GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mut info)!=0&&rect.left<=info.rcMonitor.left&&rect.top<=info.rcMonitor.top&&rect.right>=info.rcMonitor.right&&rect.bottom>=info.rcMonitor.bottom;
+        let mut idle=LASTINPUTINFO{cbSize:std::mem::size_of::<LASTINPUTINFO>() as u32,dwTime:0};GetLastInputInfo(&mut idle);
+        return Ok(json!({"available":true,"fullscreen":fullscreen,"idleSeconds":GetTickCount().wrapping_sub(idle.dwTime)/1000}));
+    }
+    #[cfg(not(windows))]Ok(json!({"available":false}))
+}
+
+#[cfg(test)]mod privacy_tests{
+ use super::*;
+ #[test]fn common_sensitive_text_is_redacted_before_model_use(){
+  let clean=redact("key sk-abcdefgh12345678 phone 13800138000 email test@example.com path C:\\Users\\PrivateUser\\Documents id 110101199001010011");
+  for secret in ["sk-abcdefgh12345678","13800138000","test@example.com","PrivateUser","110101199001010011"]{assert!(!clean.contains(secret),"unmasked sensitive category");}
+ }
 }

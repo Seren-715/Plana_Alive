@@ -3,7 +3,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 fs.mkdirSync(path.join(root, 'ui/shared'), { recursive: true });
 fs.writeFileSync(path.join(root, 'ui/shared/package.json'), JSON.stringify({ type: 'module' }));
-for (const file of ['conversation.js', 'speech-segments.js', 'chat-protocol.js', 'chat-request.js', 'visual-context.js', 'desktop-agent.js', 'emotions.js', 'audio.js', 'reply-lifetime.js', 'speech-performance.js']) {
+for (const file of ['conversation.js', 'speech-segments.js', 'chat-protocol.js', 'chat-request.js', 'live-identity.js', 'visual-context.js', 'desktop-agent.js', 'emotions.js', 'audio.js', 'reply-lifetime.js', 'speech-performance.js']) {
   fs.copyFileSync(path.join(root, '../public', file), path.join(root, 'ui/shared', file));
 }
 fs.writeFileSync(path.join(root, 'ui/shared/plana-prompt.json'), JSON.stringify({ systemPrompt: fs.readFileSync(path.join(root, '../prompts/plana.system.md'), 'utf8').trim() }));

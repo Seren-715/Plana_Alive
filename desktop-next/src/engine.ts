@@ -1,9 +1,11 @@
+import {beginChain,endChain,traceEvent} from './developer-trace';
+import {recordDiagnostic,recordError,errorMetadata} from './diagnostics';
 import {Companion,type Approval} from './companion';
-import {request,emit,on,connectEvents,type Settings,defaultSettings} from './native';
+import {request,emit,on,setSessionConsent,type Settings,defaultSettings} from './native';
 export type Message={id:number;role:'user'|'assistant';text:string};
-export type Snapshot={ready:boolean;busy:boolean;status:string;messages:Message[];error:string;model:string;awareness?:any;live?:any;approval?:Approval;mode?:string;visionStatus?:string;release?:any};
+export type Snapshot={updating?:boolean;updateStatus?:string;sessionAutoApprove?:boolean;ready:boolean;busy:boolean;status:string;messages:Message[];error:string;model:string;awareness?:any;live?:any;approval?:Approval;mode?:string;visionStatus?:string;release?:any};
 export class ChatEngine{
-  snapshot:Snapshot={ready:false,busy:false,status:'正在连接云端…',messages:[],error:'',model:''};
+  snapshot:Snapshot={ready:false,busy:false,status:'正在准备本地角色…',messages:[],error:'',model:''};
   settings:Settings=defaultSettings;
   services=new Companion(this);
   mode="chat";
@@ -12,17 +14,17 @@ export class ChatEngine{
   private state:any;private objectURL?:string;private player=new Audio();private id=0;private loading?:Promise<void>;
   subscribe=(callback:()=>void)=>{this.subscribers.add(callback);return()=>{this.subscribers.delete(callback);};};
   read=()=>this.snapshot;
-  update(patch:Partial<Snapshot>){this.snapshot={...this.snapshot,...patch};this.subscribers.forEach(fn=>fn());}
+  update(patch:Partial<Snapshot>){if(patch.error&&patch.error!==this.snapshot.error)recordError('engine',patch.error);this.snapshot={...this.snapshot,...patch};this.subscribers.forEach(fn=>fn());}
   modules(name:string){return import(/* @vite-ignore */ `/shared/${name}.js`);}
   start(){return this.loading??=this.boot().catch(error=>{this.update({error:String(error instanceof Error?error.message:error),ready:false,status:'连接未完成'});}).finally(()=>{this.loading=undefined;});}
   async boot(){
-    this.update({status:'正在连接云端…',error:''});
+    this.update({status:'正在准备本地角色…',error:''});
     if(!this.conversation){
       const [{Conversation,startPlayback},{AudioDriver},{ReplyLifetime},{SpeechMouth}]=await Promise.all(['conversation','audio','reply-lifetime','speech-performance'].map(name=>this.modules(name)));
       this.mouth=new SpeechMouth();
       this.lifetime=new ReplyLifetime({readState:()=>this.state,pose:(value:any,signal:AbortSignal)=>this.pose(value,signal),timing:()=>({silentMaxMs:this.settings.subtitleSilentSeconds*1000,audioTailMs:this.settings.subtitleTailSeconds*1000}),onError:(error:Error)=>this.update({error:error.message})});
       this.audio=new AudioDriver({mouth:(amount:number,features:any)=>{if(this.state?.mouthMode==='auto')void emit('character-mouth',this.mouth.sample(this.state,amount,features,performance.now())).catch(()=>{});},meter:()=>{},status:()=>{}});
-      this.conversation=new Conversation({request:(route:string,body:any,signal:AbortSignal)=>route==='/api/chat'?this.services.chat(body,signal):request(route,body,signal),prepare:()=>this.audio.ensureContext(),stop:()=>this.stop(),
+      this.conversation=new Conversation({request:(route:string,body:any,signal:AbortSignal)=>route==='/api/chat'?this.services.chat(body,signal):route==='/api/tts'?this.services.speech(body.text,signal):request(route,body,signal),prepare:()=>this.audio.ensureContext(),stop:()=>this.stop(),
         begin:(voice:boolean)=>{if(voice)this.lifetime.expectAudio();},failed:()=>this.lifetime.audioEnded(),
         status:(status:string)=>this.update({status,...(/失败|无法|超时/.test(status)?{error:status}:{})}),
         reply:(user:string,text:string)=>{const additions:Message[]=[{id:++this.id,role:'user',text:user},{id:++this.id,role:'assistant',text}];this.update({messages:[...this.snapshot.messages,...additions].slice(-60)});},
@@ -38,28 +40,44 @@ export class ChatEngine{
       this.offs.push(await on<Settings>('settings-changed',settings=>{const previous=this.settings;this.settings=settings;this.services.settingsChanged(previous);}));
     }
     await this.services.start();
-    // Establish the device/session cookie before opening the event stream.
+    // Native local state also lets the character start while the server is unavailable.
     this.observe(await request('/api/state'));
-    await connectEvents();
+    // Character state and actions are local; no cloud event polling.
     await this.refreshChannel();
     this.diagnostic('session_ready',{});
   }
   async refreshChannel(){
-    const config=await request('/api/inference/config');const custom=this.services.provider?.channel==='custom';
+    const custom=this.services.provider?.channel==='custom';
+    const config=custom?{}:await request('/api/inference/config');
     const ready=custom?this.services.provider?.ready:config.chatReady;
     this.update({ready:!!ready,status:ready?'我在这里，老师。':'请检查回复通道设置',model:custom?this.services.provider?.model||'':config.chat?.model||'服务端自动路由',error:''});
   }
   history(){return this.conversation?.histories?.plana?.slice(-20)||[];}
-  diagnostic(event:string,details:any){this.events.push({time:Date.now(),event,details:{...(typeof details.name==='string'?{source:details.name}:{}),...(typeof details.ok==='boolean'?{status:details.ok?200:500}:{})}});this.events=this.events.slice(-120);}
-  diagnostics(){return JSON.stringify({appVersion:'0.4.0-alpha.4',events:this.events});}
+  diagnostic(event:string,details:any){
+    traceEvent(event,details);
+    const metadata:Record<string,unknown>={...(typeof details.ok==='boolean'?{status:details.ok?200:500}:{}),...(details.error!==undefined||details.message?errorMetadata(details.error??details.message):{})};
+    for(const key of ['traceId','service','channel','route','status','captureMethod','responseChars','summaryChars','visualCount','visualIncluded','promptVerified','promptChars'])if(details[key]!==undefined)metadata[key]=details[key];
+    recordDiagnostic('engine',event,metadata);this.events.push({time:Date.now(),event,details:metadata});this.events=this.events.slice(-120);
+  }
+  diagnostics(){return JSON.stringify({events:this.events});}
+  sessionConsentChanged(enabled:boolean){
+    const previous=!!this.snapshot.sessionAutoApprove;
+    if(previous===enabled)return;
+    this.update({sessionAutoApprove:enabled});
+    this.services.permissionsChanged(enabled);
+    if(enabled)this.snapshot.approval?.resolve(true);
+  }
+  async setSessionAutoApprove(enabled:boolean){this.sessionConsentChanged(await setSessionConsent(enabled));}
   approve(title:string,target:string,signal:AbortSignal):Promise<boolean>{
+    if(signal.aborted)return Promise.resolve(false);
+    if(this.snapshot.sessionAutoApprove)return Promise.resolve(true);
     return new Promise(resolve=>{const abort=()=>finish(false);const finish=(allowed:boolean)=>{signal.removeEventListener('abort',abort);this.update({approval:undefined});resolve(allowed);};signal.addEventListener('abort',abort,{once:true});if(signal.aborted){finish(false);return;}this.update({approval:{title,target,resolve:finish}});void emit('panel-attention',{});});
   }
 
   observe(state:any){if(this.state&&state.revision<this.state.revision)return;this.lifetime?.observe(this.state,state);this.state=state;}
-  async pose(value:any,signal?:AbortSignal){this.observe(await request('/api/control',value,signal));if(value.subtitle)this.lifetime.refreshSubtitle();}
+  async pose(value:any,signal?:AbortSignal){if(value.expression&&!value.emotion)value={...value,emotion:'custom'};if(value.emotion&&value.emotion!=='custom'){const {emotionPatch}=await this.modules('emotions');value={...emotionPatch('plana',value.emotion,value.intensity??.5),...value};}this.observe(await request('/api/control',value,signal));if(value.subtitle)this.lifetime.refreshSubtitle();}
   async perform(text:string,chat=true,voice=this.settings.chatVoice,options:any={}){
-    await this.conversation.run(text,'plana',chat,voice,options);
+    const chain=beginChain('开始处理',{text,chat,voice});try{await this.conversation.run(text,'plana',chat,voice,options);}finally{traceEvent('处理结束');endChain(chain);}
   }
   async send(text:string){
     if(!text.trim()||this.snapshot.busy||!this.snapshot.ready)return;

@@ -2,12 +2,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bubble;
+mod sidebar_glass;
+mod standby;
+mod diagnostics;
+mod failure;
+mod local;
+mod privacy;
 mod live;
+mod live_direct;
 mod provider;
+mod provider_content;
 mod releases;
+mod updater;
 mod system;
 mod vision;
 mod web;
+mod webview_health;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{cookie::Jar, Client};
@@ -30,23 +40,55 @@ struct Runtime {
     client: Client,
     provider: Mutex<provider::Provider>,
     vision: Mutex<provider::Provider>,
+    speech: Mutex<provider::Provider>,
+    local_state: Mutex<Value>,
     live: Mutex<live::Live>,
     observation: Mutex<Option<system::Observation>>,
     directory: PathBuf,
     settings: Mutex<Value>,
+    session_consent: privacy::SessionConsent,
     requests: Mutex<HashMap<String, CancellationToken>>,
     control: tokio::sync::Mutex<()>,
     character: tokio::sync::Mutex<()>,
     bubble_ready: AtomicBool,
     bubble_height: Mutex<f64>,
-    stream_started: AtomicBool,
     position_revision: AtomicU64,
+    standby: Mutex<standby::DockState>,
 }
 fn defaults() -> Value {
-    json!({"width":420,"height":640,"alwaysOnTop":true,"clickThrough":false,"windowLocked":false,
+    json!({"developerMode":false,"developerOverrides":false,"developerTemperature":0.8,"developerMaxTokens":4096,"developerPrompt":"","autoUpdatePatches":true,"characterShortcuts":["alwaysOnTop","windowLocked","chatVoice","subtitlesEnabled","headpat"],"width":420,"height":640,"alwaysOnTop":true,"clickThrough":false,"windowLocked":false,
         "renderScale":1.5,"zoom":1.0,"x":0.0,"y":0.0,"chatVoice":true,"mouseTracking":true,"headpat":true,"hoverDialog":true,
         "subtitlesEnabled":true,"subtitleFontSize":16,"subtitleMaxLines":3,"subtitleSilentSeconds":6,
-        "subtitleTailSeconds":0.8,"panelOpacity":0.22,"glassBlur":false,"transitionsEnabled":true,"timeAwareness":true,"autoStart":false,"touchVoice":true,"bubbleAlwaysOnTop":true,"agentEnabled":true,"awarenessEnabled":false,"windowTextEnabled":false,"proactiveEnabled":false,"proactiveVoice":false,"proactiveQuietFullscreen":true,"proactiveInterval":45,"awarenessPollSeconds":1,"proactiveCooldown":180,"liveProbability":25,"liveInterval":30,"liveVision":false,"liveRoom":"","dialogWidth":340,"dialogFontSize":13,"dialogX":0,"dialogY":12,"subtitleWidth":55,"subtitleX":0,"subtitleY":0,"visionEnabled":false,"visionInterval":30,"idleEnabled":true,"idleVoice":false,"idleInterval":240,"windowX":null,"windowY":null})
+        "subtitleTailSeconds":0.8,"panelOpacity":0.22,"glassBlur":false,"transitionsEnabled":true,"timeAwareness":true,"autoStart":false,"touchVoice":true,"bubbleAlwaysOnTop":true,"agentEnabled":false,"awarenessEnabled":false,"backgroundAwareness":false,"windowTextEnabled":false,"proactiveEnabled":false,"proactiveVoice":false,"proactiveQuietFullscreen":true,"proactiveInterval":45,"awarenessPollSeconds":1,"proactiveCooldown":180,"liveProbability":25,"liveInterval":30,"liveVision":false,"liveEnabled":false,"liveRoom":"","liveUserRules":[],"dialogWidth":340,"dialogFontSize":13,"dialogX":0,"dialogY":12,"subtitleWidth":55,"subtitleX":0,"subtitleY":0,"visionEnabled":false,"visionInterval":30,"idleEnabled":true,"idleVoice":false,"idleInterval":240,"windowX":null,"windowY":null})
+}
+fn shortcut_catalog()->Value { serde_json::from_str(include_str!("../../src/character-shortcuts.json")).expect("shortcut catalog") }
+fn validate_character_shortcuts(value:&Value)->Result<(),String>{
+    let catalog=shortcut_catalog();
+    let entries=value.as_array().ok_or("快捷设置必须为列表")?;
+    let mut seen=std::collections::HashSet::new();
+    if entries.len()>catalog.as_array().unwrap().len(){return Err("快捷设置数量超限".into())}
+    for entry in entries {
+        let id=entry.as_str().ok_or("快捷设置标识无效")?;
+        if !seen.insert(id)||!catalog.as_array().unwrap().iter().any(|item|item["id"].as_str()==Some(id)){return Err("快捷设置未知或重复".into())}
+    }
+    Ok(())
+}
+fn shortcut_patch(id:&str,settings:&Value)->Result<Value,String>{
+    if !settings["characterShortcuts"].as_array().is_some_and(|items|items.iter().any(|item|item.as_str()==Some(id))){return Err("快捷设置未添加到菜单".into())}
+    let catalog=shortcut_catalog();
+    let item=catalog.as_array().unwrap().iter().find(|item|item["id"].as_str()==Some(id)).ok_or("未知快捷设置")?;
+    if item["kind"]=="toggle" {return Ok(json!({id:!settings[id].as_bool().ok_or("快捷设置类型无效")?}))}
+    match id {
+        "zoomIn"=>Ok(json!({"zoom":((settings["zoom"].as_f64().unwrap_or(1.)+0.1)*100.).round().clamp(10.,1000.)/100.})),
+        "zoomOut"=>Ok(json!({"zoom":((settings["zoom"].as_f64().unwrap_or(1.)-0.1)*100.).round().clamp(10.,1000.)/100.})),
+        "resetLayout"=>Ok(json!({"zoom":1.,"x":0.,"y":0.})),
+        _=>Err("未知快捷操作".into())
+    }
+}
+#[tauri::command]
+fn character_shortcut(app:tauri::AppHandle,window:WebviewWindow,state:State<Runtime>,id:String)->Result<Value,String>{
+    if window.label()!="character"{return Err("快捷设置仅允许从角色窗口操作".into())}
+    persist_settings_with(&app,&state,false,|previous|validate(&shortcut_patch(&id,previous)?,previous))
 }
 fn validate(patch: &Value, previous: &Value) -> Result<Value, String> {
     let mut result = previous.clone();
@@ -60,6 +102,12 @@ fn validate(patch: &Value, previous: &Value) -> Result<Value, String> {
             if !value.is_null() && !value.as_i64().is_some_and(|v| v.abs() <= 100000) {
                 return Err("窗口位置无效".into());
             }
+        } else if key == "liveUserRules" {
+            live::validate_user_rules(value)?;
+        } else if key == "characterShortcuts" {
+            validate_character_shortcuts(value)?;
+        } else if key == "developerPrompt" {
+            if !value.as_str().is_some_and(|s| s.chars().count()<=8000 && !s.chars().any(|c| c.is_control() && !matches!(c,'\n'|'\r'|'\t'))) {return Err("额外提示格式无效".into());}
         } else if key == "liveRoom" {
             if !value
                 .as_str()
@@ -77,9 +125,11 @@ fn validate(patch: &Value, previous: &Value) -> Result<Value, String> {
                 .filter(|v| v.is_finite())
                 .ok_or("设置必须为有效数值")?;
             let (min, max, integer) = match key.as_str() {
-                "width" => (240., 1800., true),
-                "height" => (320., 2000., true),
-                "zoom" => (0.5, 2.5, false),
+                "developerTemperature" => (0.,2.,false),
+                "developerMaxTokens" => (256.,32768.,true),
+                "width" => (240., 16384., true),
+                "height" => (320., 16384., true),
+                "zoom" => (0.1, 10., false),
                 "x" | "y" => (-1., 1., false),
                 "visionInterval" => (15., 300., false),
                 "idleInterval" => (60., 1800., false),
@@ -87,7 +137,7 @@ fn validate(patch: &Value, previous: &Value) -> Result<Value, String> {
                 "awarenessPollSeconds" => (1., 10., false),
                 "proactiveCooldown" => (60., 1800., false),
                 "liveProbability" => (5., 100., false),
-                "liveInterval" => (15., 300., false),
+                "liveInterval" => (1., 300., false),
                 "dialogWidth" => (240., 650., false),
                 "dialogFontSize" => (11., 24., false),
                 "dialogX" | "dialogY" => (-1000., 1000., false),
@@ -125,25 +175,20 @@ fn authorize(window: &WebviewWindow) -> Result<(), String> {
     }
     Ok(())
 }
-fn apply_panel(app: &tauri::AppHandle, settings: &Value) {
+fn apply_panel(app: &tauri::AppHandle, _settings: &Value) {
     #[cfg(target_os = "windows")]
     if let Some(window) = app.get_webview_window("main") {
         if let Ok(hwnd) = window.hwnd() {
-            // Use the compositor backdrop instead of the legacy accent blur,
-            // which repaints poorly while moving on recent Windows 11 builds.
+            // Glass is rendered inside the app; explicitly disable OS backdrop.
             unsafe {
                 use windows_sys::Win32::Graphics::Dwm::*;
-                let light = 0u32;
+                let dark = 1u32;
                 let corner = 2u32;
-                let backdrop = if settings["glassBlur"].as_bool().unwrap_or(false) {
-                    DWMSBT_TRANSIENTWINDOW
-                } else {
-                    DWMSBT_NONE
-                };
+                let backdrop = DWMSBT_NONE;
                 DwmSetWindowAttribute(
                     hwnd.0 as _,
                     DWMWA_USE_IMMERSIVE_DARK_MODE as _,
-                    (&light as *const u32).cast(),
+                    (&dark as *const u32).cast(),
                     4,
                 );
                 DwmSetWindowAttribute(
@@ -167,8 +212,9 @@ fn initialize(window: WebviewWindow, state: State<Runtime>) -> Result<Value, Str
     if !matches!(window.label(), "main" | "character") {
         return Err("来源窗口无效".into());
     }
+    if window.label()=="main" {updater::ready(&state.directory);}
     Ok(
-        json!({"settings":*state.settings.lock().unwrap(),"version":env!("CARGO_PKG_VERSION"),"cloud":CLOUD}),
+        json!({"settings":*state.settings.lock().unwrap(),"version":env!("CARGO_PKG_VERSION"),"cloud":CLOUD,"sessionAutoApprove":state.session_consent.enabled(),"updateRestart":updater::update_restart(&state.directory)}),
     )
 }
 
@@ -184,7 +230,7 @@ fn apply_character(app: &tauri::AppHandle, settings: &Value) -> Result<(), Strin
             .inner_size()
             .map_err(|e| e.to_string())?
             .to_logical::<f64>(w.scale_factor().map_err(|e| e.to_string())?);
-        if (current.width - width).abs() > 1. || (current.height - height).abs() > 1. {
+        if !app.state::<Runtime>().standby.lock().unwrap().active() && ((current.width - width).abs() > 1. || (current.height - height).abs() > 1.) {
             w.set_size(tauri::LogicalSize::new(width, height))
                 .map_err(|e| e.to_string())?;
         }
@@ -200,10 +246,16 @@ fn save_settings(
     patch: Value,
 ) -> Result<Value, String> {
     authorize(&window)?;
+    persist_settings(&app, &state, &patch)
+}
+fn persist_settings(app:&tauri::AppHandle,state:&Runtime,patch:&Value)->Result<Value,String>{
+    persist_settings_with(app,state,patch.get("autoStart").is_some(),|previous|validate(patch,previous))
+}
+fn persist_settings_with(app:&tauri::AppHandle,state:&Runtime,sync_autostart:bool,build:impl FnOnce(&Value)->Result<Value,String>)->Result<Value,String>{
     let next = {
         let mut guard = state.settings.lock().unwrap();
-        let next = validate(&patch, &guard)?;
-        if patch.get("autoStart").is_some() {
+        let next = build(&guard)?;
+        if sync_autostart {
             system::autostart(next["autoStart"].as_bool().unwrap_or(false))?;
         }
         store(state.directory.join("settings.json"), &next)?;
@@ -233,6 +285,7 @@ fn import_settings(
             }
         }
     }
+    restored["agentEnabled"]=json!(false);
     save_settings(app, window, state, restored)
 }
 #[tauri::command]
@@ -251,7 +304,7 @@ async fn set_character_visibility(app: &tauri::AppHandle, visible: bool) -> Resu
         if visible { w.show() } else { w.hide() }.map_err(|e| e.to_string())?;
     } else if visible {
         let cfg = runtime.settings.lock().unwrap().clone();
-        WebviewWindowBuilder::new(
+        let created = WebviewWindowBuilder::new(
             app,
             "character",
             WebviewUrl::App("index.html#character".into()),
@@ -272,6 +325,7 @@ async fn set_character_visibility(app: &tauri::AppHandle, visible: bool) -> Resu
         .background_color(tauri::webview::Color(0, 0, 0, 1))
         .build()
         .map_err(|e| e.to_string())?;
+        webview_health::attach(&created);
         apply_character(app, &cfg)?;
         if let Some(w) = app.get_webview_window("character") {
             if let (Some(x), Some(y)) = (cfg["windowX"].as_i64(), cfg["windowY"].as_i64()) {
@@ -314,6 +368,22 @@ fn bubble_height(window: WebviewWindow, state: State<Runtime>, height: f64) -> R
     }
     *state.bubble_height.lock().unwrap() = height;
     Ok(())
+}
+#[tauri::command]
+fn character_pointer(window: WebviewWindow, state: State<Runtime>, interactive: Option<bool>) -> Result<Value,String> {
+    if window.label() != "character" { return Err("来源窗口无效".into()); }
+    if let Some(interactive) = interactive {
+        let forced = state.settings.lock().unwrap()["clickThrough"].as_bool().unwrap_or(false);
+        window.set_ignore_cursor_events(forced || !interactive).map_err(|e|e.to_string())?;
+    }
+    let cursor=window.cursor_position().map_err(|e|e.to_string())?;
+    let origin=window.inner_position().map_err(|e|e.to_string())?;
+    let scale=window.scale_factor().map_err(|e|e.to_string())?;
+    #[cfg(windows)]
+    let down=unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(1) < 0 };
+    #[cfg(not(windows))]
+    let down=false;
+    Ok(json!({"x":(cursor.x-origin.x as f64)/scale,"y":(cursor.y-origin.y as f64)/scale,"down":down}))
 }
 #[tauri::command]
 fn character_viewport(window: WebviewWindow)->Result<Value,String>{
@@ -372,8 +442,7 @@ async fn character_bubble(
     let width = (model.height * 0.48 * cfg["subtitleWidth"].as_f64().unwrap_or(55.) / 55.)
         .clamp(180., 320.);
     let height = *runtime.bubble_height.lock().unwrap();
-    let mut bounds = bubble::place(
-        desktop(model),
+    let bounds = bubble::place(
         desktop(head),
         bubble::Rect {
             x: area.position.x as f64,
@@ -384,24 +453,18 @@ async fn character_bubble(
         width * scale,
         height * scale,
         scale,
+        cfg["subtitleX"].as_f64().unwrap_or(0.),
+        cfg["subtitleY"].as_f64().unwrap_or(0.) / 100. * model.height * scale,
     );
-    bounds.x = (bounds.x + cfg["subtitleX"].as_f64().unwrap_or(0.) / 100. * model.width * scale)
-        .clamp(
-            area.position.x as f64 + 8. * scale,
-            area.position.x as f64 + area.size.width as f64 - bounds.width - 8. * scale,
-        );
-    bounds.y = (bounds.y + cfg["subtitleY"].as_f64().unwrap_or(0.) / 100. * model.height * scale)
-        .clamp(
-            area.position.y as f64 + 8. * scale,
-            area.position.y as f64 + area.size.height as f64 - bounds.height - 8. * scale,
-        );
     let bubble = if let Some(w) = app.get_webview_window("bubble") {
         w
     } else {
-        WebviewWindowBuilder::new(&app,"bubble",WebviewUrl::App("index.html#bubble".into()))
+        let created = WebviewWindowBuilder::new(&app,"bubble",WebviewUrl::App("index.html#bubble".into()))
             .title("普拉娜 · 字幕").additional_browser_args("--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows")
             .decorations(false).transparent(true).shadow(false).skip_taskbar(true).resizable(false).focusable(false).visible(false)
-            .background_color(tauri::webview::Color(0,0,0,0)).build().map_err(|e|e.to_string())?
+            .background_color(tauri::webview::Color(0,0,0,0)).build().map_err(|e|e.to_string())?;
+        webview_health::attach(&created);
+        created
     };
     bubble
         .set_ignore_cursor_events(true)
@@ -509,7 +572,8 @@ fn allowed(route: &str, body: &Option<Value>) -> bool {
                 | "/api/control"
                 | "/api/action"
                 | "/api/feedback"
-                | "/api/diagnostics/hardware"
+                | "/api/feedback/mine"
+                | "/api/feedback/seen"
         )
     } else {
         matches!(
@@ -529,6 +593,7 @@ async fn execute(
     } else {
         None
     };
+    if let Some(value)=local::execute(app,state,route,&body)? {return Ok(value)}
     let mut req = if let Some(ref b) = body {
         state.client.post(format!("{CLOUD}{route}")).json(b)
     } else {
@@ -561,10 +626,13 @@ async fn execute(
     }
     let status = response.status();
     if !status.is_success() {
+        let retry=response.headers().get("retry-after").and_then(|h|h.to_str().ok()).and_then(|h|h.parse::<u32>().ok()).filter(|s|*s>0).map(|s|s.min(86400));
         let value: Value = response.json().await.unwrap_or_default();
+        let retry_tag=retry.map(|s|format!(" [RETRY_AFTER_SECONDS={s}]")).unwrap_or_default();
         let code = value["code"].as_str().unwrap_or("");
         return Err(format!(
-            "{code} {}",
+            "[CLOUD_HTTP_ERROR] 云端请求失败（HTTP {}）{retry_tag}：{code} {}",
+            status.as_u16(),
             value["error"]
                 .as_str()
                 .map(str::to_owned)
@@ -593,7 +661,7 @@ async fn cloud_request(
     body: Option<Value>,
     id: String,
 ) -> Result<Value, String> {
-    if body.as_ref().is_some_and(|b| b.to_string().len() > 150000) {
+    if body.as_ref().is_some_and(|b| b.to_string().len() > if route=="/api/feedback"{700000}else{150000}) {
         return Err("请求过大".into());
     }
     if !allowed(&route, &body) || id.len() > 100 || id.is_empty() {
@@ -631,64 +699,18 @@ fn connect_events(
     state: State<Runtime>,
 ) -> Result<(), String> {
     authorize(&window)?;
-    if state.stream_started.swap(true, Ordering::SeqCst) {
-        return Ok(());
-    }
-    tauri::async_runtime::spawn(async move {
-        loop {
-            let runtime = app.state::<Runtime>();
-            if let Ok(mut response) = runtime
-                .client
-                .get(format!("{CLOUD}/api/events"))
-                .timeout(Duration::from_secs(3600))
-                .send()
-                .await
-            {
-                if response.status().is_success() {
-                    let mut buffer = Vec::new();
-                    while let Ok(Some(chunk)) = response.chunk().await {
-                        buffer.extend_from_slice(&chunk);
-                        if buffer.len() > 1_000_000 {
-                            break;
-                        }
-                        while let Some(event) = next_event(&mut buffer) {
-                            let name = event
-                                .lines()
-                                .find_map(|l| l.strip_prefix("event:"))
-                                .map(str::trim)
-                                .unwrap_or("");
-                            let data = event
-                                .lines()
-                                .filter_map(|l| l.strip_prefix("data:"))
-                                .map(str::trim)
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            if let Ok(value) = serde_json::from_str::<Value>(&data) {
-                                match name {
-                                    "state" => {
-                                        let _ = app.emit("character-state", value);
-                                    }
-                                    "action" => {
-                                        let _ = app.emit("character-action", value);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        }
-    });
+    let _=(app,state);
     Ok(())
 }
+
 fn main() {
     let updated_from=releases::after_update();
+    match updater::bootstrap(){Ok(true)=>return,Ok(false)=>{},Err(error)=>{eprintln!("{error}");std::process::exit(1);}}
     tauri::Builder::default()
         .setup(move |app| {
             let directory = app.path().app_data_dir()?;
             fs::create_dir_all(&directory)?;
+            diagnostics::start(&directory);
             let mut settings = defaults();
             if let Ok(bytes) = fs::read(directory.join("settings.json")) {
                 if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
@@ -701,11 +723,14 @@ fn main() {
                     }
                 }
             }
+            if !directory.join("privacy-v1.json").exists() {
+                settings["agentEnabled"]=json!(false);
+                store(directory.join("settings.json"),&settings)?;
+                store(directory.join("privacy-v1.json"),&json!({"version":1}))?;
+            }
             if let Some(old)=&updated_from {
-                if system::autostart(true).is_ok() {
+                if settings["autoStart"].as_bool().unwrap_or(false) && system::autostart(true).is_ok() {
                     let _=system::remove_old_startup(old);
-                    settings["autoStart"]=json!(true);
-                    let _=store(directory.join("settings.json"),&settings);
                 }
             }
             let cookies = Arc::new(Jar::default());
@@ -725,19 +750,23 @@ fn main() {
                 client,
                 provider: Mutex::new(provider::load(&directory)),
                 vision: Mutex::new(provider::load_file(&directory, "vision-provider.json")),
+                speech: Mutex::new(provider::load_file(&directory,"speech-provider.json")),
+                local_state: Mutex::new(local::initial()),
                 live: Mutex::new(live::Live::default()),
                 observation: Mutex::new(None),
                 directory,
                 settings: Mutex::new(settings.clone()),
+                session_consent: privacy::SessionConsent::default(),
                 requests: Mutex::new(HashMap::new()),
                 control: tokio::sync::Mutex::new(()),
                 character: tokio::sync::Mutex::new(()),
                 bubble_ready: AtomicBool::new(false),
                 bubble_height: Mutex::new(100.),
-                stream_started: AtomicBool::new(false),
                 position_revision: AtomicU64::new(0),
+                standby: Mutex::new(standby::DockState::default()),
             });
             apply_panel(app.handle(), &settings);
+            if let Some(window) = app.get_webview_window("main") { webview_health::attach(&window); }
             setup_tray(app.handle())?;
             {
                 use tauri::Listener;
@@ -747,9 +776,12 @@ fn main() {
                 });
             }
             system::shortcuts(app.handle().clone());
-            if std::env::args().any(|arg| arg == "--background") {
+            if std::env::args().any(|arg| arg == "--bilibili-login") {
+                let _ = live_direct::login(app.handle());
+            }
+            if !std::env::args().any(|arg| arg == "--background") && !updater::update_restart(&app.state::<Runtime>().directory) {
                 if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
+                    let _ = w.show();
                 }
             }
             Ok(())
@@ -758,6 +790,7 @@ fn main() {
             if let tauri::WindowEvent::Moved(position) = event {
                 if window.label() == "character" {
                     let runtime = window.state::<Runtime>();
+                    if runtime.standby.lock().unwrap().suppress_move(){return;}
                     let mut settings = runtime.settings.lock().unwrap();
                     settings["windowX"] = json!(position.x);
                     settings["windowY"] = json!(position.y);
@@ -786,6 +819,8 @@ fn main() {
                             }
                         }
                     });
+                } else if window.label() == "bilibili-login" {
+                    let _ = window.hide();
                 } else if window.label() == "live-room" {
                     let _ = window.destroy();
                     *app.state::<Runtime>().live.lock().unwrap() = live::Live::default();
@@ -799,13 +834,23 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             initialize,
+            privacy::set_session_consent,
+            diagnostics::record_diagnostic,
+            diagnostics::export_diagnostics,
+            diagnostics::recent_diagnostics,
+            diagnostics::export_workflow,
             releases::check_releases,
             releases::install_update,
             releases::cancel_update,
             live::live_command,
             vision::capture_window,
+            sidebar_glass::sidebar_backdrop,
             provider::vision_config,
+            provider::set_feedback_capture,
             provider::save_vision,
+            provider::speech_config,
+            provider::save_speech,
+            provider::speech_generate,
             provider::provider_config,
             provider::save_provider,
             provider::provider_generate,
@@ -816,8 +861,11 @@ fn main() {
             import_settings,
             character_window,
             character_chat,
+            character_shortcut,
             character_bubble,
             character_viewport,
+            character_pointer,
+            standby::character_standby_layout,
             bubble_ready,
             bubble_height,
             show_panel,
@@ -850,10 +898,70 @@ fn next_event(buffer: &mut Vec<u8>) -> Option<String> {
 mod tests {
     use super::*;
     #[test]
+    fn live_identity_settings_validate_and_restore() {
+        let rule=json!({"id":"r1","enabled":true,"matchType":"uid","target":"123","identity":"主播本人","address":"老师"});
+        let saved=validate(&json!({"liveUserRules":[rule.clone()]}),&defaults()).unwrap();
+        assert_eq!(saved["liveUserRules"][0]["identity"],"主播本人");
+        assert!(validate(&json!({"liveUserRules":[rule.clone(),rule.clone()]}),&defaults()).is_err());
+        let mut bad=rule.clone();bad["target"]=json!("0");
+        assert!(validate(&json!({"liveUserRules":[bad]}),&defaults()).is_err());
+        assert!(validate(&json!({"liveUserRules":[]}),&saved).unwrap()["liveUserRules"].as_array().unwrap().is_empty());
+    }
+    #[test]
+    fn character_shortcut_configuration_preserves_order_and_rejects_invalid_entries(){
+        let selected=json!(["zoomIn","chatVoice","resetLayout"]);
+        let settings=validate(&json!({"characterShortcuts":selected}),&defaults()).unwrap();
+        let saved:Value=serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(saved["characterShortcuts"],selected);
+        assert!(validate(&json!({"characterShortcuts":[]}),&settings).is_ok());
+        for value in [json!("chatVoice"),json!([null]),json!(["chatVoice","chatVoice"]),json!(["sessionAutoApprove"]),json!(["apiKey"])]{
+            assert!(validate(&json!({"characterShortcuts":value}),&settings).is_err());
+        }
+    }
+    #[test]
+    fn character_shortcuts_only_change_selected_known_settings(){
+        let mut settings=defaults();
+        settings["characterShortcuts"]=json!(shortcut_catalog().as_array().unwrap().iter().map(|item|item["id"].clone()).collect::<Vec<_>>());
+        for item in shortcut_catalog().as_array().unwrap(){
+            let id=item["id"].as_str().unwrap();
+            let patch=shortcut_patch(id,&settings).unwrap();
+            let next=validate(&patch,&settings).unwrap();
+            assert_eq!(next["characterShortcuts"],settings["characterShortcuts"]);
+            if item["kind"]=="toggle" {
+                assert_eq!(next[id],json!(!settings[id].as_bool().unwrap()));
+                assert_eq!(validate(&shortcut_patch(id,&next).unwrap(),&next).unwrap(),settings);
+            }
+        }
+        assert!(shortcut_patch("sessionAutoApprove",&settings).is_err());
+        assert!(shortcut_patch("autoStart",&settings).is_err());
+        assert!(shortcut_patch("zoomIn",&defaults()).is_err());
+    }
+    #[test]
+    fn character_shortcut_zoom_limits_and_reset(){
+        let mut settings=defaults();settings["characterShortcuts"]=json!(["zoomIn","zoomOut","resetLayout"]);
+        settings["zoom"]=json!(10.);assert_eq!(shortcut_patch("zoomIn",&settings).unwrap()["zoom"],10.);
+        settings["zoom"]=json!(0.1);assert_eq!(shortcut_patch("zoomOut",&settings).unwrap()["zoom"],0.1);
+        settings["zoom"]=json!(2.5);assert_eq!(shortcut_patch("zoomIn",&settings).unwrap()["zoom"],2.6);
+        settings["zoom"]=json!(1.0);assert_eq!(shortcut_patch("zoomIn",&settings).unwrap()["zoom"],1.1);
+        settings["x"]=json!(-0.5);settings["y"]=json!(0.4);
+        let next=validate(&shortcut_patch("resetLayout",&settings).unwrap(),&settings).unwrap();
+        assert_eq!(next["zoom"],1.0);assert_eq!(next["x"],0.0);assert_eq!(next["y"],0.0);
+    }
+    #[test]
+    fn large_character_settings_survive_serialization_and_bounds() {
+        let large=json!({"width":7680,"height":4320,"zoom":5.0});
+        let value=validate(&large,&defaults()).unwrap();
+        let restored:Value=serde_json::from_str(&serde_json::to_string(&value).unwrap()).unwrap();
+        assert_eq!(validate(&large,&restored).unwrap(),value);
+        assert!(validate(&json!({"width":16384,"height":16384,"zoom":10.0}),&defaults()).is_ok());
+        assert!(validate(&json!({"zoom":0.1}),&defaults()).is_ok());
+        for patch in [json!({"width":16385}),json!({"height":16385}),json!({"width":300.5}),json!({"zoom":0}),json!({"zoom":10.01})]{assert!(validate(&patch,&defaults()).is_err());}
+    }
+    #[test]
     fn settings_reject_invalid_values() {
         for patch in [
             json!({"width":12}),
-            json!({"zoom":5}),
+            json!({"zoom":10.01}),
             json!({"chatVoice":"yes"}),
             json!({"apiKey":"secret"}),
         ] {

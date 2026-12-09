@@ -54,14 +54,15 @@ pub async fn check_releases(
     if let Some(n)=native {
         validate_native(n)?;
         available=compare_versions(n["version"].as_str().unwrap(),env!("CARGO_PKG_VERSION"))?.is_gt();
-        if let Some(p)=n.get("patch") {
+        if let Some(p)=preferred_patch(n) {
             if p["baseVersion"]==env!("CARGO_PKG_VERSION") {
                 let exe=fs::read(std::env::current_exe().map_err(|_|"程序路径不可用")?).map_err(|_|"无法读取当前程序")?;
                 patch_available=hash(&exe)==p["baseSha256"].as_str().unwrap_or("");
             }
         }
     }
-    Ok(json!({"announcement":data["announcement"],"version":native.map(|n|n["version"].clone()),"notes":native.map(|n|n["notes"].clone()),"compatible":native.is_some(),"available":available,"patchAvailable":available&&patch_available,"size":native.map(|n|n["size"].clone()),"patchSize":native.map(|n|n["patch"]["size"].clone()),"currentVersion":env!("CARGO_PKG_VERSION")}))
+    let automatic=native.is_some_and(|n|automatic_patch(n,env!("CARGO_PKG_VERSION"))&&!updater::blocked(&state.directory,n["version"].as_str().unwrap_or("")))&&available&&patch_available;
+    Ok(json!({"announcement":data["announcement"],"version":native.map(|n|n["version"].clone()),"notes":native.map(|n|n["notes"].clone()),"compatible":native.is_some(),"available":available,"patchAvailable":available&&patch_available,"size":native.map(|n|n["size"].clone()),"patchSize":native.and_then(preferred_patch).map(|p|p["size"].clone()),"patchCompression":native.and_then(preferred_patch).map(|p|p["compression"].clone()),"autoPatchAvailable":automatic,"autoPatchLimit":AUTO_PATCH_LIMIT,"currentVersion":env!("CARGO_PKG_VERSION")}))
 }
 async fn manifest(state:&Runtime)->Result<Value,String>{
     let response = state
@@ -105,7 +106,33 @@ fn validate_native(n:&Value)->Result<(),String>{
         let base=p["baseVersion"].as_str().ok_or("缺少补丁基础版本")?;compare_versions(base,"0.0.0")?;
         if !digest_valid(&p["baseSha256"]){return Err("补丁基础校验信息无效".into())}
         validate_artifact(p,&format!("PlanaAlive-{base}-to-{version}-Next.patch.json"),40000000)?;
-    }Ok(())
+    }
+    if let Some(p)=n.get("compactPatch") {
+        let legacy=&n["patch"];
+        if legacy.is_null()||p["baseVersion"]!=legacy["baseVersion"]||p["baseSha256"]!=legacy["baseSha256"]||p["compression"]!="gzip"||p["unpackedSize"]!=legacy["size"] {return Err("压缩补丁元数据无效".into())}
+        validate_artifact(p,&format!("{}.gz",legacy["artifact"].as_str().ok_or("补丁文件名无效")?),40000000)?;
+        if p["size"].as_u64().unwrap()>=legacy["size"].as_u64().unwrap(){return Err("压缩补丁未减小下载体积".into())}
+    }
+    if n.get("autoInstall").is_some_and(|v|!v.is_boolean()){return Err("自动更新策略无效".into())}
+    Ok(())
+}
+const AUTO_PATCH_LIMIT:u64=8*1024*1024;
+fn preferred_patch(n:&Value)->Option<&Value>{n.get("compactPatch").or_else(||n.get("patch"))}
+fn automatic_patch(n:&Value,current:&str)->bool{
+    let Some(p)=preferred_patch(n) else{return false};
+    let target=n["version"].as_str().unwrap_or("");
+    let current_line=current.split('-').next();let target_line=target.split('-').next();
+    n["autoInstall"]==true&&p["baseVersion"]==current&&current_line==target_line
+        &&p["size"].as_u64().is_some_and(|s|s>0&&s<=AUTO_PATCH_LIMIT&&s<n["size"].as_u64().unwrap_or(0))
+        &&compare_versions(target,current).is_ok_and(|order|order.is_gt())
+}
+fn unpack_patch(bytes:&[u8],entry:&Value)->Result<Vec<u8>,String>{
+    if entry["compression"]!="gzip"{return Ok(bytes.to_vec())}
+    use std::io::Read;
+    let expected=entry["unpackedSize"].as_u64().filter(|s|*s>0&&*s<=40000000).ok_or("补丁解压大小无效")?;
+    let mut output=Vec::new();
+    flate2::read::GzDecoder::new(bytes).take(expected+1).read_to_end(&mut output).map_err(|_|"补丁解压失败")?;
+    if output.len() as u64!=expected{return Err("补丁解压大小不符".into())}Ok(output)
 }
 pub fn apply_patch(base:&[u8],patch:&Value,target:&Value)->Result<Vec<u8>,String>{
     if patch["schema"]!=2||patch["runtime"]!="tauri"||patch["version"]!=target["version"]||patch["targetSha256"]!=target["sha256"]||patch["targetSize"]!=target["size"]||patch["baseVersion"]!=target["patch"]["baseVersion"]||patch["baseSha256"]!=target["patch"]["baseSha256"]||patch["baseSha256"]!=hash(base){return Err("补丁与当前程序不匹配，请下载完整安装包".into())}
@@ -134,9 +161,8 @@ static UPDATE_CANCEL:Mutex<Option<CancellationToken>>=Mutex::new(None);
 pub fn cancel_update(window:WebviewWindow)->Result<(),String>{authorize(&window)?;if UPDATE_LAUNCHING.load(Ordering::Acquire){return Err("正在切换到新版，请稍候".into())}if let Some(token)=UPDATE_CANCEL.lock().unwrap().as_ref(){token.cancel()}Ok(())}
 #[tauri::command]
 pub async fn install_update(app:tauri::AppHandle,window:WebviewWindow,state:State<'_,Runtime>,version:String,mode:String)->Result<(),String>{
-    use std::io::Write;
     authorize(&window)?;
-    if !matches!(mode.as_str(),"patch"|"full"){return Err("更新方式无效".into())}
+    if !matches!(mode.as_str(),"patch"|"full"|"auto"){return Err("更新方式无效".into())}
     if UPDATE_BUSY.swap(true,Ordering::AcqRel){return Err("更新正在进行".into())}
     struct Reset;impl Drop for Reset{fn drop(&mut self){UPDATE_BUSY.store(false,Ordering::Release);UPDATE_LAUNCHING.store(false,Ordering::Release);*UPDATE_CANCEL.lock().unwrap()=None;}}
     let _reset=Reset;let token=CancellationToken::new();*UPDATE_CANCEL.lock().unwrap()=Some(token.clone());
@@ -144,9 +170,11 @@ pub async fn install_update(app:tauri::AppHandle,window:WebviewWindow,state:Stat
     let operation=async {
         report("checking",0,0);let data=manifest(&state).await?;let n=&data["native"];validate_native(n)?;
         if n["version"]!=version||!compare_versions(&version,env!("CARGO_PKG_VERSION"))?.is_gt(){return Err("版本已变化，请重新检查更新".into())}
+        if mode=="auto"&&(updater::blocked(&state.directory,&version)||!state.settings.lock().unwrap()["autoUpdatePatches"].as_bool().unwrap_or(true)||!automatic_patch(n,env!("CARGO_PKG_VERSION"))||!state.requests.lock().unwrap().is_empty()){return Err("当前不满足小补丁自动更新条件，或此版本已因启动失败回退".into())}
         let current=std::env::current_exe().map_err(|_|"程序路径不可用")?;
-        let base=if mode=="patch"{let bytes=fs::read(&current).map_err(|_|"无法读取当前程序")?;if n["patch"]["baseVersion"]!=env!("CARGO_PKG_VERSION")||n["patch"]["baseSha256"]!=hash(&bytes){return Err("补丁与当前程序不匹配，请使用完整安装包".into())}Some(bytes)}else{None};
-        let entry=if mode=="patch"{&n["patch"]}else{n};let total=entry["size"].as_u64().unwrap();
+        let patch=preferred_patch(n);
+        let base=if mode!="full"{let p=patch.ok_or("没有兼容补丁")?;let bytes=fs::read(&current).map_err(|_|"无法读取当前程序")?;if p["baseVersion"]!=env!("CARGO_PKG_VERSION")||p["baseSha256"]!=hash(&bytes){return Err("补丁与当前程序不匹配，请使用完整安装包".into())}Some(bytes)}else{None};
+        let entry=if mode!="full"{patch.unwrap()}else{n};let total=entry["size"].as_u64().unwrap();
         let mut response=state.client.get(format!("{CLOUD}{}",entry["downloadPath"].as_str().unwrap())).timeout(Duration::from_secs(300)).send().await.map_err(|_|"更新包连接失败")?;
         if !response.status().is_success(){return Err(format!("更新包下载失败：HTTP {}",response.status().as_u16()))}
         if response.content_length().is_some_and(|s|s!=total){return Err("更新包大小已变化".into())}
@@ -157,18 +185,14 @@ pub async fn install_update(app:tauri::AppHandle,window:WebviewWindow,state:Stat
         }
         report("verifying",bytes.len() as u64,total);
         if bytes.len()!=total as usize||hash(&bytes)!=entry["sha256"].as_str().unwrap(){return Err("更新包校验失败，已保留原程序".into())}
-        let executable=if let Some(base)=base{report("patching",total,total);let patch:Value=serde_json::from_slice(&bytes).map_err(|_|"补丁格式无效")?;apply_patch(&base,&patch,n)?}else{bytes};
+        let executable=if let Some(base)=base{report("patching",total,total);let decoded=unpack_patch(&bytes,entry)?;if entry["compression"]=="gzip"&&hash(&decoded)!=n["patch"]["sha256"].as_str().unwrap_or(""){return Err("解压后的补丁校验失败".into())}let patch:Value=serde_json::from_slice(&decoded).map_err(|_|"补丁格式无效")?;apply_patch(&base,&patch,n)?}else{bytes};
         if !executable.starts_with(b"MZ"){return Err("更新包不是有效的 Windows 程序".into())}
-        let directory=state.directory.join("versions").join(&version);fs::create_dir_all(&directory).map_err(|_|"无法创建新版目录")?;
-        let target=directory.join("PlanaAlive.exe");let staged=directory.join("PlanaAlive.exe.part");
-        {let mut file=fs::File::create(&staged).map_err(|_|"无法写入新版程序")?;file.write_all(&executable).and_then(|_|file.sync_all()).map_err(|_|"新版程序写入失败")?;}
-        if target.exists(){fs::remove_file(&target).map_err(|_|"新版程序正在使用，请关闭后重试")?}fs::rename(&staged,&target).map_err(|_|"无法保存新版程序")?;
         UPDATE_LAUNCHING.store(true,Ordering::Release);
+        if mode=="auto"&&!state.settings.lock().unwrap()["autoUpdatePatches"].as_bool().unwrap_or(true){return Err("小补丁自动更新已关闭".into())}
         if token.is_cancelled(){return Err("更新已取消".into())}
+        updater::stage(&state.directory,&current,&executable,&version)?;
         report("launching",total,total);
-        let mut command=std::process::Command::new(&target);command.arg("--after-update").arg(std::process::id().to_string()).arg(&current);
-        #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
-        command.spawn().map_err(|_|"无法启动新版，原程序继续运行")?;
+        updater::launch(&state.directory,std::process::id(),mode=="auto"||std::env::args().any(|a|a=="--background"))?;
         tokio::time::sleep(Duration::from_millis(350)).await;app.exit(0);Ok(())
     };
     // Once launching begins, cancellation must not leave two active programs.
@@ -191,5 +215,22 @@ mod tests {
     }
     #[test]fn version_order(){assert!(compare_versions("0.4.0-alpha.10","0.4.0-alpha.3").unwrap().is_gt());assert!(compare_versions("0.4.0","0.4.0-alpha.3").unwrap().is_gt());assert!(compare_versions("../bad","0.4.0").is_err());}
     #[test]fn patch_bounds_and_hash(){let base=b"MZabcdef";let output=b"MZabcXYZ";let target=json!({"version":"0.4.0","size":output.len(),"sha256":hash(output),"patch":{"baseVersion":"0.3.0","baseSha256":hash(base)}});let mut patch=json!({"schema":2,"runtime":"tauri","version":"0.4.0","baseVersion":"0.3.0","baseSha256":hash(base),"targetSha256":hash(output),"targetSize":output.len(),"operations":[{"copy":[0,5]},{"data":STANDARD.encode(b"XYZ")}]});assert_eq!(apply_patch(base,&patch,&target).unwrap(),output);patch["operations"][0]=json!({"copy":[999,5]});assert!(apply_patch(base,&patch,&target).is_err());}
+
+    #[test]fn compressed_patch_bounds(){
+        use std::io::Write;
+        let raw=b"signed legacy patch bytes";let mut encoder=flate2::write::GzEncoder::new(Vec::new(),flate2::Compression::default());encoder.write_all(raw).unwrap();let gzip=encoder.finish().unwrap();
+        assert_eq!(unpack_patch(&gzip,&json!({"compression":"gzip","unpackedSize":raw.len()})).unwrap(),raw);
+        assert!(unpack_patch(&gzip,&json!({"compression":"gzip","unpackedSize":raw.len()-1})).is_err());
+        assert!(unpack_patch(&gzip[..gzip.len()-5],&json!({"compression":"gzip","unpackedSize":raw.len()})).is_err());
+        assert!(unpack_patch(&gzip,&json!({"compression":"gzip","unpackedSize":40000001})).is_err());
+        assert_eq!(unpack_patch(raw,&json!({})).unwrap(),raw);
+    }
+    #[test]fn automatic_policy_and_preferred_size(){
+        let mut n=json!({"version":"0.4.0-alpha.12","autoInstall":true,"size":14000000,"patch":{"size":12000000,"baseVersion":"0.4.0-alpha.11"},"compactPatch":{"size":4000000,"baseVersion":"0.4.0-alpha.11"}});
+        assert_eq!(preferred_patch(&n).unwrap()["size"],4000000);assert!(automatic_patch(&n,"0.4.0-alpha.11"));assert!(!automatic_patch(&n,"0.4.0-alpha.9"));
+        n["compactPatch"]["size"]=json!(AUTO_PATCH_LIMIT+1);assert!(!automatic_patch(&n,"0.4.0-alpha.11"));n["compactPatch"]["size"]=json!(4000000);
+        n["version"]=json!("0.5.0-alpha.1");assert!(!automatic_patch(&n,"0.4.0-alpha.11"));n["version"]=json!("0.4.0-alpha.12");n["autoInstall"]=json!(false);assert!(!automatic_patch(&n,"0.4.0-alpha.11"));
+        n.as_object_mut().unwrap().remove("compactPatch");assert_eq!(preferred_patch(&n).unwrap()["size"],12000000);
+    }
 
 }
