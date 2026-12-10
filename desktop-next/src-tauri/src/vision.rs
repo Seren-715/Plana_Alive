@@ -162,14 +162,18 @@ pub async fn capture_window(
         };
         let remember=consent.map_err(|error|F::new(if matches!(error,privacy::ConsentFailure::Denied){"CAPTURE_CONSENT_DENIED"}else{"CAPTURE_CONSENT_FAILED"}))?;
         if remember {
-            let service=state.vision.lock().unwrap();
-            if provider::vision_destination(&service).as_deref()!=Some(destination.as_str()){return Err(F::new("VISION_DESTINATION_CHANGED"))}
-            persist_settings_with(window.app_handle(),&state,false,|previous|{
-                if previous["agentEnabled"]!=true||previous["awarenessEnabled"]!=true||previous["visionEnabled"]!=true{
-                    return Err("窗口画面感知已关闭".into())
-                }
-                validate(&json!({"rememberChatVisionEndpoint":destination}),previous)
-            }).map_err(|_|F::new("CAPTURE_CONSENT_FAILED"))?;
+            {
+                let service=state.vision.lock().unwrap();
+                if provider::vision_destination(&service).as_deref()!=Some(destination.as_str()){return Err(F::new("VISION_DESTINATION_CHANGED"))}
+                // Keep the destination check and write atomic with respect to save_vision.
+                write_settings_with(&state,false,|previous|{
+                    if previous["agentEnabled"]!=true||previous["awarenessEnabled"]!=true||previous["visionEnabled"]!=true{
+                        return Err("窗口画面感知已关闭".into())
+                    }
+                    validate(&json!({"rememberChatVisionEndpoint":destination}),previous)
+                }).map_err(|_|F::new("CAPTURE_CONSENT_FAILED"))?;
+            }
+            notify_settings_changed(window.app_handle(),&state).map_err(|_|F::new("CAPTURE_CONSENT_FAILED"))?;
             remembered=true;
         }
     }

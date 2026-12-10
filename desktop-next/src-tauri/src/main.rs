@@ -259,20 +259,27 @@ fn save_settings(
 fn persist_settings(app:&tauri::AppHandle,state:&Runtime,patch:&Value)->Result<Value,String>{
     persist_settings_with(app,state,patch.get("autoStart").is_some(),|previous|validate(patch,previous))
 }
-fn persist_settings_with(app:&tauri::AppHandle,state:&Runtime,sync_autostart:bool,build:impl FnOnce(&Value)->Result<Value,String>)->Result<Value,String>{
-    let next = {
-        let mut guard = state.settings.lock().unwrap();
-        let next = build(&guard)?;
-        if sync_autostart {
-            system::autostart(next["autoStart"].as_bool().unwrap_or(false))?;
-        }
-        store(state.directory.join("settings.json"), &next)?;
-        *guard = next.clone();
-        next
-    };
-    apply_character(&app, &next)?;
-    apply_panel(&app, &next);
+fn write_settings_with(state:&Runtime,sync_autostart:bool,build:impl FnOnce(&Value)->Result<Value,String>)->Result<Value,String>{
+    let mut guard = state.settings.lock().unwrap();
+    let next = build(&guard)?;
+    if sync_autostart {
+        system::autostart(next["autoStart"].as_bool().unwrap_or(false))?;
+    }
+    store(state.directory.join("settings.json"), &next)?;
+    *guard = next.clone();
     Ok(next)
+}
+fn persist_settings_with(app:&tauri::AppHandle,state:&Runtime,sync_autostart:bool,build:impl FnOnce(&Value)->Result<Value,String>)->Result<Value,String>{
+    let next = write_settings_with(state,sync_autostart,build)?;
+    apply_character(app, &next)?;
+    apply_panel(app, &next);
+    Ok(next)
+}
+// Consent changes do not alter window geometry. Notify only after callers
+// release all configuration locks, and take the latest settings snapshot.
+fn notify_settings_changed(app:&tauri::AppHandle,state:&Runtime)->Result<(),String>{
+    let current=state.settings.lock().unwrap().clone();
+    app.emit("settings-changed",current).map_err(|e|e.to_string())
 }
 #[tauri::command]
 fn import_settings(

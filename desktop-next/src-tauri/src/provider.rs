@@ -203,9 +203,10 @@ fn save(
         return Err("请填写 API 地址和模型".into());
     }
     // A new service must prompt again, including when the old address is entered later.
-    if kind=="vision"&&vision_destination(&guard)!=vision_destination(&next)
-        && state.settings.lock().unwrap()["rememberChatVisionEndpoint"].as_str().is_some_and(|s|!s.is_empty()){
-        persist_settings(app,state,&json!({"rememberChatVisionEndpoint":""}))?;
+    let revoked_vision=kind=="vision"&&vision_destination(&guard)!=vision_destination(&next)
+        && state.settings.lock().unwrap()["rememberChatVisionEndpoint"].as_str().is_some_and(|s|!s.is_empty());
+    if revoked_vision {
+        write_settings_with(state,false,|previous|validate(&json!({"rememberChatVisionEndpoint":""}),previous))?;
     }
     store(
         state.directory.join(if kind=="speech" {
@@ -219,6 +220,10 @@ fn save(
     )?;
     *guard = next;
     let value = visible(&guard);
+    drop(guard);
+    if revoked_vision {
+        let _=notify_settings_changed(app,state);
+    }
     let _ = app.emit(
         if kind=="speech" {
             "speech-provider-changed"
