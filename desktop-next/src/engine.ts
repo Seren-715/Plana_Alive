@@ -5,7 +5,7 @@ import {classifyReminder,hasReminderClock,type ReminderWords,type ReminderPlan} 
 import {recordDiagnostic,recordError,errorMetadata} from './diagnostics';
 import {Companion,type Approval} from './companion';
 import {request,emit,on,setSessionConsent,providerGenerate,type Settings,defaultSettings} from './native';
-export type Message={id:number;role:'user'|'assistant';text:string};
+export type Message={id:number;role:'user'|'assistant';text:string;at:number};
 type ChatTask=Extract<ReminderIntent,{item:unknown}>['item'];
 export type ReminderProposal={title:string;when:string;daily:boolean;voice:boolean;resolve:(accept:boolean)=>Promise<void>};
 export type Snapshot={reminderProposal?:ReminderProposal;reminding?:boolean;updating?:boolean;updateStatus?:string;sessionAutoApprove?:boolean;ready:boolean;busy:boolean;status:string;messages:Message[];error:string;model:string;awareness?:any;live?:any;approval?:Approval;mode?:string;visionStatus?:string;release?:any};
@@ -16,6 +16,7 @@ export class ChatEngine{
   mode="chat";
   private events:any[]=[];private offs:Array<()=>void>=[];private voiceIndex=0;
   private subscribers=new Set<()=>void>();private conversation:any;private audio:any;private lifetime:any;private mouth:any;
+  private activeExchange?:{submittedAt:number};
   private state:any;private objectURL?:string;private player=new Audio();private id=0;private loading?:Promise<void>;
   private repeats=new ReminderRepeats();
   private scheduledReminder?:Promise<void>;
@@ -40,7 +41,7 @@ export class ChatEngine{
       this.conversation=new Conversation({request:(route:string,body:any,signal:AbortSignal)=>route==='/api/chat'?this.services.chat(body,signal):route==='/api/tts'?this.services.speech(body.text,signal):request(route,body,signal),prepare:()=>this.audio.ensureContext(),stop:()=>this.stop(),
         begin:(voice:boolean)=>{if(voice)this.lifetime.expectAudio();},failed:()=>this.lifetime.audioEnded(),
         status:(status:string)=>this.update({status,...(/失败|无法|超时/.test(status)?{error:status}:{})}),
-        reply:(user:string,text:string)=>this.appendExchange(user,text),
+        reply:(user:string,text:string)=>this.appendExchange(user,text,this.activeExchange?.submittedAt),
         pose:(value:any,signal:AbortSignal)=>this.pose(value,signal),
         play:async(value:{audio:string},signal:AbortSignal,onStarted:()=>Promise<void>,waitForEnd:boolean)=>{
           if(this.objectURL)URL.revokeObjectURL(this.objectURL);
@@ -89,12 +90,24 @@ export class ChatEngine{
 
   observe(state:any){if(this.state&&state.revision<this.state.revision)return;this.lifetime?.observe(this.state,state);this.state=state;}
   async pose(value:any,signal?:AbortSignal){if(value.expression&&!value.emotion)value={...value,emotion:'custom'};if(value.emotion&&value.emotion!=='custom'){const {emotionPatch}=await this.modules('emotions');value={...emotionPatch('plana',value.emotion,value.intensity??.5),...value};}this.observe(await request('/api/control',value,signal));if(value.subtitle)this.lifetime.refreshSubtitle();}
-  private appendExchange(user:string,reply:string,_submittedAt?:number){
-    const additions:Message[]=[{id:++this.id,role:'user',text:user},{id:++this.id,role:'assistant',text:reply}];
+  private appendExchange(user:string,reply:string,submittedAt?:number){
+    const repliedAt=Date.now();
+    const additions:Message[]=[
+      {id:++this.id,role:'user',text:user,at:submittedAt??repliedAt},
+      {id:++this.id,role:'assistant',text:reply,at:repliedAt}
+    ];
     this.update({messages:[...this.snapshot.messages,...additions].slice(-60)});
   }
   async perform(text:string,chat=true,voice=this.settings.chatVoice,options:any={}){
-    const chain=beginChain('开始处理',{text,chat,voice});try{await this.conversation.run(text,'plana',chat,voice,options);}finally{traceEvent('处理结束');endChain(chain);}
+    const chain=beginChain('开始处理',{text,chat,voice});
+    const exchange={submittedAt:options.submittedAt??Date.now()};
+    this.activeExchange=exchange;
+    try{await this.conversation.run(text,'plana',chat,voice,options);}
+    finally{
+      // A cancelled run may finish after its replacement has already started.
+      if(this.activeExchange===exchange)this.activeExchange=undefined;
+      traceEvent('处理结束');endChain(chain);
+    }
   }
   get reminderActive(){return this.repeats.pending||!!this.snapshot.reminding;}
   canSend(text:string){

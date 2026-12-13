@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import ts from 'typescript';
 import {emotionPatch} from '../../public/emotions.js';
+import {Conversation} from '../../public/conversation.js';
 globalThis.Audio=class{pause(){}};
 const native='data:text/javascript,'+encodeURIComponent(`export const defaultSettings={subtitleSilentSeconds:6,subtitleTailSeconds:1};export const request=(...args)=>globalThis.engineFixture.request(...args);export const on=async()=>()=>{};export const emit=async()=>{};export const setSessionConsent=async enabled=>enabled;export const providerGenerate=(...args)=>globalThis.engineFixture.provider(...args);`);
 const companion='data:text/javascript,'+encodeURIComponent(`export class Companion {provider={channel:'custom',ready:true,model:'local-test'};async start(){}permissionsChanged(){}wakeForReminder(){}speech(...args){return globalThis.engineFixture.speech(...args);}}`);
@@ -174,4 +175,25 @@ test('a manual task can be dismissed between repeats without a text connection o
   assert.deepEqual(JSON.parse(storage.get(key)),[]);
   e.tickReminders(s=>captions.push(s),at+30000);assert.equal(captions.length,1);
  }finally{delete globalThis.localStorage;}
+});
+
+test('chat uses the original submission time and stamps each reply when it arrives',async t=>{
+  let now=10_000;
+  t.mock.method(Date,'now',()=>now);
+  globalThis.engineFixture={request:async()=>({revision:1})};
+  const engine=new ChatEngine();
+  engine.modules=async name=>({
+    conversation:{Conversation},audio:{AudioDriver:class{stop(){}}},
+    'reply-lifetime':{ReplyLifetime:class{observe(){}cancel(){}audioEnded(){}}},
+    'speech-performance':{SpeechMouth:class{reset(){}}}
+  }[name]);
+  engine.pose=async()=>{};
+  engine.services.chat=async()=>{now+=5_000;return {reply:'收到。'};};
+  await engine.start();
+  await engine.perform('你好',true,false,{submittedAt:1_000});
+  await engine.perform('你好',true,false);
+  assert.deepEqual(engine.read().messages.map(({role,at})=>[role,at]),[
+    ['user',1_000],['assistant',15_000],['user',15_000],['assistant',20_000]
+  ]);
+  assert.deepEqual(engine.history()[0],{role:'user',content:'你好'});
 });
