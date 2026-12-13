@@ -9,6 +9,7 @@ const native='data:text/javascript,'+encodeURIComponent(`export const defaultSet
 const companion='data:text/javascript,'+encodeURIComponent(`export class Companion {provider={channel:'custom',ready:true,model:'local-test'};async start(){}permissionsChanged(){}wakeForReminder(){}speech(...args){return globalThis.engineFixture.speech(...args);}}`);
 const source=await fs.readFile(new URL('../src/engine.ts',import.meta.url),'utf8');
 const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace("'./developer-trace'",JSON.stringify('data:text/javascript,export const traceEvent=()=>{};export const beginChain=()=>"fixture";export const endChain=()=>{};')).replace("'./diagnostics'",JSON.stringify('data:text/javascript,'+encodeURIComponent('export const recordDiagnostic=(...a)=>globalThis.engineFixture?.diagnostic?.(...a);export const recordError=()=>{};export const errorMetadata=()=>({category:"unknown"});'))).replace("'./native'",JSON.stringify(native)).replace("'./companion'",JSON.stringify(companion))
+  .replace("'./reminder-context.ts'",JSON.stringify(new URL('../src/reminder-context.ts',import.meta.url).href))
   .replace("'./reminder-chat'",JSON.stringify(new URL('../src/reminder-chat.ts',import.meta.url).href)).replace("'./reminder-model.ts'",JSON.stringify(new URL('../src/reminder-model.ts',import.meta.url).href)).replace("'./reminders'",JSON.stringify(new URL('../src/reminders.ts',import.meta.url).href));
 const {ChatEngine}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'));
 
@@ -196,4 +197,65 @@ test('chat uses the original submission time and stamps each reply when it arriv
     ['user',1_000],['assistant',15_000],['user',15_000],['assistant',20_000]
   ]);
   assert.deepEqual(engine.history()[0],{role:'user',content:'你好'});
+});
+
+test('real scheduled subtitle reaches chat once; reopening before next tick restores only the reminder and stops repeats on reply',async t=>{
+ const store=new Map(),requests=[],shown=[];
+ const key='plana-reminders-v1',local='plana-reminder-deliveries-v1';
+ const original=Date.now;
+ let now=+new Date('2030-04-10T10:15:45');
+ Date.now=()=>now;
+ globalThis.localStorage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
+ t.after(()=>{Date.now=original;delete globalThis.localStorage;});
+ globalThis.engineFixture={request:async(_route,body)=>({revision:1,...body})};
+ const title='整理书架',custom='老师，到整理图书的时间了。';
+ const row={id:'test-schedule',title,custom,kind:'study',when:'2030-04-10T10:15:00',daily:false,voice:false,last:0};
+ store.set(key,JSON.stringify([row]));
+ const boot=async (agentEnabled=false)=>{
+  const e=new ChatEngine();
+  e.modules=async name=>({conversation:{Conversation},audio:{AudioDriver:class{stop(){} dispose(){}}},'reply-lifetime':{ReplyLifetime:class{observe(){} cancel(){} audioEnded(){} refreshSubtitle(){}}},'speech-performance':{SpeechMouth:class{reset(){}}},emotions:{emotionPatch}}[name]);
+  e.services.cancel=()=>{};e.services.userMessage=()=>{};e.services.dispose=()=>{};
+  e.services.chat=async body=>{requests.push({via:'chat',body});return {reply:'测试回复',speech:'はい。'};};
+  e.services.rawChat=async body=>{requests.push({via:'raw',body});return {reply:'测试回复',speech:'はい。'};};
+  e.settings={...e.settings,chatVoice:false,agentEnabled};
+  await e.start();return e;
+ };
+ const e=await boot();
+ const tick=async engine=>{engine.tickReminders(c=>shown.push(c));await engine.scheduledReminder;};
+ assert.deepEqual(e.read().messages,[]);
+ await tick(e);
+ const [m]=e.read().messages;
+ assert.equal(m.kind,'reminder');assert.equal(m.role,'assistant');assert.equal(m.text,custom);assert.equal(m.at,now);
+ assert.deepEqual(e.history(),[]);assert.equal(requests.length,0);
+ now+=30000;await tick(e);
+ assert.deepEqual(shown,[custom,custom]);assert.deepEqual(e.read().messages,[m]);
+ assert.equal(JSON.parse(store.get(local)).length,1);
+ e.dispose();
+ const saved=new Map(store);
+ now+=90000;
+ const reopened=await boot();
+ assert.deepEqual(reopened.read().messages,[m]);
+ await reopened.send('好的');
+ assert.equal(requests.length,1);
+ const {via,body}=requests[0];
+ assert.equal(via,'chat');assert.equal(body.text,'好的');assert.equal(body.history.length,1);
+ assert.equal(body.history[0].role,'assistant');
+ for(const token of [title,custom,'10:15:45'])assert.ok(body.history[0].content.includes(token));
+ assert.deepEqual(reopened.read().messages.map(x=>x.text),[custom,'好的','测试回复']);
+ assert.equal(JSON.stringify(reopened.history()).includes(custom),false);
+ assert.deepEqual(JSON.parse(store.get(key)),[]);
+ now+=30000;await tick(reopened);assert.equal(shown.length,2);
+ await reopened.send('好的');assert.equal(JSON.stringify(requests.at(-1)).includes(custom),false);
+ reopened.clear();assert.deepEqual((await boot()).read().messages,[]);
+ for(const [k,v] of saved)store.set(k,v);
+ const other=await boot();await other.send('聊聊数学');
+ assert.deepEqual(requests.at(-1).body.history,[]);
+ await (await boot()).send('好的');assert.deepEqual(requests.at(-1).body.history,[]);
+ for(const [k,v] of saved)store.set(k,v);
+ const agent=await boot(true);
+ await agent.send('刚才你提醒我做什么？');
+ assert.equal(requests.at(-1).via,'raw');
+ assert.equal(requests.at(-1).body.history.length,1);assert.equal(requests.at(-1).body.desktop,undefined);
+ assert.equal(agent.read().reminderProposal,undefined);
+ agent.clear();assert.equal(store.has(local),false);
 });

@@ -1,11 +1,12 @@
 import {beginChain,endChain,traceEvent} from './developer-trace';
+import {ReminderDeliveries,deliveryHistory,retentionMs,type Delivery} from './reminder-context.ts';
 import {parseReminder,wantsReminder,maySuggestReminder,type ReminderIntent} from './reminder-chat';
 import {readReminders,saveReminders,asLocalInput,reminderLine,scheduledReminderAt,reminderReceipt,stillDue,ReminderRepeats,type Reminder} from './reminders';
 import {classifyReminder,hasReminderClock,type ReminderWords,type ReminderPlan} from './reminder-model.ts';
 import {recordDiagnostic,recordError,errorMetadata} from './diagnostics';
 import {Companion,type Approval} from './companion';
 import {request,emit,on,setSessionConsent,providerGenerate,type Settings,defaultSettings} from './native';
-export type Message={id:number;role:'user'|'assistant';text:string;at:number};
+export type Message={id:number;role:'user'|'assistant';text:string;at:number;kind?:'reminder'};
 type ChatTask=Extract<ReminderIntent,{item:unknown}>['item'];
 export type ReminderProposal={title:string;when:string;daily:boolean;voice:boolean;resolve:(accept:boolean)=>Promise<void>};
 export type Snapshot={reminderProposal?:ReminderProposal;reminding?:boolean;updating?:boolean;updateStatus?:string;sessionAutoApprove?:boolean;ready:boolean;busy:boolean;status:string;messages:Message[];error:string;model:string;awareness?:any;live?:any;approval?:Approval;mode?:string;visionStatus?:string;release?:any};
@@ -16,7 +17,7 @@ export class ChatEngine{
   mode="chat";
   private events:any[]=[];private offs:Array<()=>void>=[];private voiceIndex=0;
   private subscribers=new Set<()=>void>();private conversation:any;private audio:any;private lifetime:any;private mouth:any;
-  private activeExchange?:{submittedAt:number};
+  private activeExchange?:{submittedAt:number;reminder?:Delivery};
   private state:any;private objectURL?:string;private player=new Audio();private id=0;private loading?:Promise<void>;
   private repeats=new ReminderRepeats();
   private scheduledReminder?:Promise<void>;
@@ -25,6 +26,21 @@ export class ChatEngine{
   private planController?:AbortController;
   private dueWords=new Map<string,{key:string;deadline:number;lines:ReminderWords[];retryAt:number}>();
   private sending=false;
+  private deliveries=new ReminderDeliveries();
+  constructor(){this.snapshot.messages=this.deliveries.items.map(d=>this.reminderMessage(d));}
+  private reminderMessage(d:Delivery):Message{
+    return {id:++this.id,role:'assistant',kind:'reminder',text:d.caption,at:d.at};
+  }
+  private chat(body:any,signal:AbortSignal){
+    const reminder=this.activeExchange?.reminder;
+    if(!reminder||!this.sending||body.desktop||body.liveContext)return this.services.chat(body,signal);
+    // Only this particular user turn may quote a recent delivery. Never modify
+    // the live history, system prompt, proactive context or original user input.
+    const history=[...(body.history??[]).slice(-19),deliveryHistory(reminder)];
+    // A reminder (including a custom subtitle) cannot authorize desktop actions.
+    return this.settings.agentEnabled?this.services.rawChat({...body,history},signal):
+      this.services.chat({...body,history},signal);
+  }
   private reminderAudio=new Map<string,string>();
   subscribe=(callback:()=>void)=>{this.subscribers.add(callback);return()=>{this.subscribers.delete(callback);};};
   read=()=>this.snapshot;
@@ -38,7 +54,7 @@ export class ChatEngine{
       this.mouth=new SpeechMouth();
       this.lifetime=new ReplyLifetime({readState:()=>this.state,pose:(value:any,signal:AbortSignal)=>this.pose(value,signal),timing:()=>({silentMaxMs:this.settings.subtitleSilentSeconds*1000,audioTailMs:this.settings.subtitleTailSeconds*1000}),onError:(error:Error)=>this.update({error:error.message})});
       this.audio=new AudioDriver({mouth:(amount:number,features:any)=>{if(this.state?.mouthMode==='auto')void emit('character-mouth',this.mouth.sample(this.state,amount,features,performance.now())).catch(()=>{});},meter:()=>{},status:()=>{}});
-      this.conversation=new Conversation({request:(route:string,body:any,signal:AbortSignal)=>route==='/api/chat'?this.services.chat(body,signal):route==='/api/tts'?this.services.speech(body.text,signal):request(route,body,signal),prepare:()=>this.audio.ensureContext(),stop:()=>this.stop(),
+      this.conversation=new Conversation({request:(route:string,body:any,signal:AbortSignal)=>route==='/api/chat'?this.chat(body,signal):route==='/api/tts'?this.services.speech(body.text,signal):request(route,body,signal),prepare:()=>this.audio.ensureContext(),stop:()=>this.stop(),
         begin:(voice:boolean)=>{if(voice)this.lifetime.expectAudio();},failed:()=>this.lifetime.audioEnded(),
         status:(status:string)=>this.update({status,...(/失败|无法|超时/.test(status)?{error:status}:{})}),
         reply:(user:string,text:string)=>this.appendExchange(user,text,this.activeExchange?.submittedAt),
@@ -92,15 +108,17 @@ export class ChatEngine{
   async pose(value:any,signal?:AbortSignal){if(value.expression&&!value.emotion)value={...value,emotion:'custom'};if(value.emotion&&value.emotion!=='custom'){const {emotionPatch}=await this.modules('emotions');value={...emotionPatch('plana',value.emotion,value.intensity??.5),...value};}this.observe(await request('/api/control',value,signal));if(value.subtitle)this.lifetime.refreshSubtitle();}
   private appendExchange(user:string,reply:string,submittedAt?:number){
     const repliedAt=Date.now();
+    // A newer unsolicited line takes precedence over an earlier reminder for a bare “好的”.
+    if(!this.sending)this.deliveries.respond('',repliedAt);
     const additions:Message[]=[
       {id:++this.id,role:'user',text:user,at:submittedAt??repliedAt},
       {id:++this.id,role:'assistant',text:reply,at:repliedAt}
     ];
     this.update({messages:[...this.snapshot.messages,...additions].slice(-60)});
   }
-  async perform(text:string,chat=true,voice=this.settings.chatVoice,options:any={}){
+  async perform(text:string,chat=true,voice=this.settings.chatVoice,options:any={},reminder?:Delivery){
     const chain=beginChain('开始处理',{text,chat,voice});
-    const exchange={submittedAt:options.submittedAt??Date.now()};
+    const exchange={submittedAt:options.submittedAt??Date.now(),reminder};
     this.activeExchange=exchange;
     try{await this.conversation.run(text,'plana',chat,voice,options);}
     finally{
@@ -243,6 +261,9 @@ export class ChatEngine{
     return {caption:line.reply,voice:line.speech};
   }
   tickReminders(onShown:(caption:string)=>void,now=Date.now()){
+    if(this.deliveries.expire(now)){
+      this.update({messages:this.snapshot.messages.filter(m=>m.kind!=='reminder'||m.at>now-retentionMs)});
+    }
     for(const [id,entry] of this.dueWords)if(entry.deadline<=now)this.dueWords.delete(id);
     const wasPending=this.repeats.pending;
     let due:ReturnType<ReminderRepeats['pulse']>;
@@ -261,9 +282,15 @@ export class ChatEngine{
       signal.throwIfAborted();
       if(!current())return;
       await this.playReminderLine(caption,row.voice?voice:undefined,signal,()=>{
-        onShown(caption);
-        try{this.repeats.shown(due,readReminders(),saveReminders,Date.now());}
+        const at=Date.now();
+        const delivered=this.deliveries.record(row,caption,at);
+        if(delivered)this.update({
+          messages:[...this.snapshot.messages,this.reminderMessage(delivered.entry)].slice(-60),
+          ...(!delivered.saved?{status:'提醒已显示，但本机未能保存这条提醒记录'}:{})
+        });
+        try{this.repeats.shown(due,readReminders(),saveReminders,at);}
         catch(error){this.diagnostic("reminder_state_failed",{error});}
+        onShown(caption);
       },true,current);
     },true);
     this.scheduledReminder=job;
@@ -280,12 +307,22 @@ export class ChatEngine{
     const submittedAt=Date.now();
     this.sending=true;
     try{
-      const pending=this.scheduledReminder,hadReminder=this.repeats.pending||!!pending;
-      try{this.repeats.dismiss(readReminders(),saveReminders);}
+      const reminder=this.deliveries.respond(this.mode==='chat'&&!this.reminderDraft?text:'',submittedAt);
+      const pending=this.scheduledReminder;
+      let hadReminder=this.repeats.pending||!!pending;
+      try{
+        // A reply may arrive before the first timer tick on startup. Restore only
+        // previously dispatched timers, without announcing a queued sibling.
+        if(!hadReminder&&this.deliveries.items.length){
+          this.repeats.pulse(readReminders(),submittedAt,false,saveReminders);
+          hadReminder=this.repeats.pending;
+        }
+        this.repeats.dismiss(readReminders(),saveReminders);
+      }
       catch(error){this.diagnostic('reminder_state_failed',{error});}
       if(pending){this.stop();await pending.catch(()=>{});}
       this.services.cancel();this.services.userMessage(text);
-      if(await this.handleReminder(text,submittedAt))return;
+      if(!reminder&&await this.handleReminder(text,submittedAt))return;
       if(!this.snapshot.ready){
         if(hadReminder)this.localReply(text,'这轮提醒已停止。聊天回复通道暂未连接。',submittedAt);
         return;
@@ -293,7 +330,7 @@ export class ChatEngine{
       this.update({busy:true,error:''});
       if(this.mode==='subtitle'){
         this.stop();await this.pose({subtitle:text,mouthMode:'auto',mouth:0});this.update({status:'字幕已显示'});
-      }else await this.perform(text,this.mode==='chat',this.mode==='voice'||this.settings.chatVoice,{submittedAt});
+      }else await this.perform(text,this.mode==='chat',this.mode==='voice'||this.settings.chatVoice,{submittedAt},reminder);
     }catch(error){this.update({error:String(error)});}
     finally{this.sending=false;this.update({busy:false});}
   }
@@ -346,6 +383,12 @@ export class ChatEngine{
   }
   stop(){this.planController?.abort();this.conversation?.cancel();this.lifetime?.cancel();this.lifetime?.audioEnded();this.mouth?.reset();this.player.pause();this.audio?.stop();}
   async stopAndReset(){this.update({reminderProposal:undefined});this.services.cancel();this.stop();try{await request('/api/action',{action:'stop'});}catch(error){this.update({error:String(error)});}}
-  clear(){this.reminderDraft=undefined;this.draftTurns=[];this.services.cancel();this.stop();this.conversation?.clear();this.update({reminderProposal:undefined,messages:[],busy:false,status:'老师，想聊点什么？'});}
+  clear(){
+    this.reminderDraft=undefined;this.draftTurns=[];this.activeExchange=undefined;
+    this.services.cancel();this.stop();this.conversation?.clear();
+    const cleared=this.deliveries.clear();
+    this.update({reminderProposal:undefined,messages:[],busy:false,
+      status:cleared?'老师，想聊点什么？':'当前对话已清空，但本机提醒记录未能清除'});
+  }
   dispose(){this.update({reminderProposal:undefined});this.services.dispose();this.offs.forEach(fn=>fn());this.stop();this.audio?.dispose();if(this.objectURL)URL.revokeObjectURL(this.objectURL);}
 }
