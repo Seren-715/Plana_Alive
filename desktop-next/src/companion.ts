@@ -1,3 +1,4 @@
+import {generateReminder,type ReminderModelInput} from './reminder-model.ts';
 import {traceEvent} from './developer-trace';
 import {request,speechConfig,speechGenerate,providerConfig,providerGenerate,desktopContext,desktopPresence,desktopTool,liveCommand,emit,on,visionConfig,captureWindow,type ProviderConfig,type Settings} from './native';
 import type {ChatEngine} from './engine';
@@ -19,6 +20,7 @@ export class Companion {
     await emit('character-standby',{active:value});
   }
   private wake(){this.restEpoch++;this.restAfter=Date.now()+60000;this.restIdleAt=this.idleAt=Date.now();void this.rest(false);this.initiative?.touch();}
+  wakeForReminder(){if(this.resting)this.wake();}
   private async restIfIdle(){
     const now=Date.now();
     if(now<this.animationPreviewUntil)return;
@@ -127,6 +129,27 @@ export class Companion {
       this.engine.diagnostic('text_response',{traceId,service:'text',channel:'custom',responseChars:content.length,status:200});
       try{const {validateClientReply}=await this.engine.modules('client-reply');return validateClientReply(content,input.character??'plana',built,input.desktop);}catch(e){signal.throwIfAborted();if(pass)throw e;this.engine.diagnostic('text_retry',{traceId,service:'text',channel:'custom',error:e});messages.push({role:'assistant',content},{role:'user',content:'上次回复未通过应用协议校验。请重新生成本轮回复。'+chatFormatInstruction(built)});}
     }
+  }
+  private reminderPersona?:string;
+  private async reminderChannel(signal:AbortSignal){
+    const provider=this.provider;
+    if(!provider?.ready||provider.channel!=='custom')throw Error('请先在「连接与服务」连接文字模型');
+    if(!this.reminderPersona){
+      const file=await fetch('/shared/plana-prompt.json',{signal});
+      if(!file.ok)throw Error('无法读取本地角色设定');
+      const {systemPrompt}=await file.json();
+      if(typeof systemPrompt!=='string'||!systemPrompt.trim())throw Error('角色设定为空');
+      this.reminderPersona=systemPrompt;
+    }
+    return {provider,persona:this.reminderPersona};
+  }
+  async planReminder(input:Extract<ReminderModelInput,{phase:'plan'}>,signal:AbortSignal){
+    const {provider,persona}=await this.reminderChannel(signal);
+    return generateReminder(input,provider,persona,(p,s)=>providerGenerate(p,s),signal);
+  }
+  async dueReminder(input:Extract<ReminderModelInput,{phase:'due'}>,signal:AbortSignal){
+    const {provider,persona}=await this.reminderChannel(signal);
+    return generateReminder(input,provider,persona,(p,s)=>providerGenerate(p,s),signal);
   }
   async speech(text:string,signal:AbortSignal){return this.speechProvider?.channel==='custom'?speechGenerate(text,signal):request('/api/tts',{text},signal);}
   async context(readText=false,background=false,automaticChat=false){

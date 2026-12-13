@@ -4,10 +4,11 @@ import fs from 'node:fs/promises';
 import ts from 'typescript';
 import {emotionPatch} from '../../public/emotions.js';
 globalThis.Audio=class{pause(){}};
-const native='data:text/javascript,'+encodeURIComponent(`export const defaultSettings={subtitleSilentSeconds:6,subtitleTailSeconds:1};export const request=(...args)=>globalThis.engineFixture.request(...args);export const on=async()=>()=>{};export const emit=async()=>{};export const setSessionConsent=async enabled=>enabled;`);
-const companion='data:text/javascript,'+encodeURIComponent(`export class Companion {provider={channel:'custom',ready:true,model:'local-test'};async start(){}permissionsChanged(){}}`);
+const native='data:text/javascript,'+encodeURIComponent(`export const defaultSettings={subtitleSilentSeconds:6,subtitleTailSeconds:1};export const request=(...args)=>globalThis.engineFixture.request(...args);export const on=async()=>()=>{};export const emit=async()=>{};export const setSessionConsent=async enabled=>enabled;export const providerGenerate=(...args)=>globalThis.engineFixture.provider(...args);`);
+const companion='data:text/javascript,'+encodeURIComponent(`export class Companion {provider={channel:'custom',ready:true,model:'local-test'};async start(){}permissionsChanged(){}wakeForReminder(){}speech(...args){return globalThis.engineFixture.speech(...args);}}`);
 const source=await fs.readFile(new URL('../src/engine.ts',import.meta.url),'utf8');
-const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace("'./developer-trace'",JSON.stringify('data:text/javascript,export const traceEvent=()=>{};export const beginChain=()=>"fixture";export const endChain=()=>{};')).replace("'./diagnostics'",JSON.stringify('data:text/javascript,'+encodeURIComponent('export const recordDiagnostic=(...a)=>globalThis.engineFixture?.diagnostic?.(...a);export const recordError=()=>{};export const errorMetadata=()=>({category:"unknown"});'))).replace("'./native'",JSON.stringify(native)).replace("'./companion'",JSON.stringify(companion));
+const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace("'./developer-trace'",JSON.stringify('data:text/javascript,export const traceEvent=()=>{};export const beginChain=()=>"fixture";export const endChain=()=>{};')).replace("'./diagnostics'",JSON.stringify('data:text/javascript,'+encodeURIComponent('export const recordDiagnostic=(...a)=>globalThis.engineFixture?.diagnostic?.(...a);export const recordError=()=>{};export const errorMetadata=()=>({category:"unknown"});'))).replace("'./native'",JSON.stringify(native)).replace("'./companion'",JSON.stringify(companion))
+  .replace("'./reminder-chat'",JSON.stringify(new URL('../src/reminder-chat.ts',import.meta.url).href)).replace("'./reminder-model.ts'",JSON.stringify(new URL('../src/reminder-model.ts',import.meta.url).href)).replace("'./reminders'",JSON.stringify(new URL('../src/reminders.ts',import.meta.url).href));
 const {ChatEngine}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'));
 
 test('engine keeps pipeline correlation and counts without retaining model content',()=>{
@@ -31,4 +32,146 @@ test('session auto approval can be enabled, revoked and never revives an aborted
  controller.abort();assert.equal(await engine.approve('open_app','notepad',controller.signal),false);
  await engine.setSessionAutoApprove(false);const next=new AbortController();pending=engine.approve('open_app','notepad',next.signal);assert.ok(engine.read().approval);next.abort();assert.equal(await pending,false);
  assert.equal(new ChatEngine().read().sessionAutoApprove,undefined);
+});
+
+test('reminder displays its caption and uses configured speech without starting a chat',async()=>{
+ const calls=[];const engine=new ChatEngine();
+ globalThis.engineFixture={request:async(route,body)=>{calls.push([route,body?.subtitle]);return {revision:calls.length,...body};},speech:async text=>{calls.push(['speech',text]);return {audio:'AA=='};}};
+ engine.modules=async name=>({conversation:{Conversation:class{cancel(){}},startPlayback:async(_player,_signal,started)=>{calls.push(['play']);await started();}},audio:{AudioDriver:class{ensureContext(){} file(){} stop(){}}},'reply-lifetime':{ReplyLifetime:class{observe(){} cancel(){} audioEnded(){} expectAudio(){} audioStarted(){} refreshSubtitle(){}}},'speech-performance':{SpeechMouth:class{reset(){}}}}[name]);
+ await engine.start();await engine.remind('喝水','お水を飲みましょう。');
+ assert.deepEqual(calls,[['/api/state',undefined],['speech','お水を飲みましょう。'],['play'],['/api/control','喝水']]);
+ assert.deepEqual(engine.read().messages,[]);assert.equal(engine.read().busy,false);
+ calls.length=0;await engine.remind('学习');assert.deepEqual(calls,[['/api/control','学习']]);
+ calls.length=0;globalThis.engineFixture.speech=async()=>{assert.deepEqual(calls,[]);throw Error('TTS offline');};
+ await assert.rejects(engine.remind('晚餐','先生、夕食です。'),/offline/);
+ assert.deepEqual(calls,[['/api/control','晚餐']]);assert.equal(engine.read().busy,false);
+ });
+
+test('without a ready model a natural reminder is not saved or falsely confirmed',async()=>{
+ const storage=new Map();globalThis.localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
+ const e=new ChatEngine();e.services.cancel=()=>{};e.services.userMessage=()=>{};
+ assert.equal(e.canSend('十分钟后提醒我喝水'),true);
+ await e.send('十分钟后提醒我喝水');
+ assert.ok(!storage.has('plana-reminders-v1'));assert.match(e.read().messages.at(-1).text,/尚未创建/);
+ delete globalThis.localStorage;
+});
+test('chat reminder creation, confirmation voice, generation at due, reuse, dismissal and failure recovery',async()=>{
+ const storage=new Map();
+ globalThis.localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
+ const engine=new ChatEngine();engine.services.cancel=()=>{};engine.services.userMessage=()=>{};
+ const planCalls=[],dueCalls=[],confirmationCalls=[],tts=[],captions=[];
+ const nap='午休开始了，三十分之后叫醒我',exam='准备读书了，两个小时之后提醒我休息';
+ const wake={title:'小睡唤醒',meaning:{v:1,action:'老师小睡半小时后，轻声叫醒他',fallback:{reply:'老师，休息的时间到了。慢慢醒一醒吧。',speech:'先生、そろそろ起きる時間です。'}},confirmation:{reply:'老师，安心休息吧。半小时后我来叫您。',speech:'先生、ゆっくり休んでください。三十分後に声をかけます。'}};
+ const rest={title:'读书后休息',meaning:{v:1,action:'老师读书两小时后，提醒他暂停复习休息',fallback:{reply:'老师，合上书歇一会儿吧。',speech:'先生、本を閉じてひと休みしましょう。'}},confirmation:{reply:'我记下了，老师。两小时后陪您歇一会儿。',speech:'先生、二時間後に休憩のお時間をお知らせします。'}};
+ let modelMode='ok',aborted=false;
+ engine.services.planReminder=async input=>{planCalls.push(input);if(modelMode==='down')throw Error('offline');return input.utterances.at(-1).includes('读书')?rest:wake;};
+ engine.services.dueReminder=async(input,signal)=>{dueCalls.push(input);if(modelMode==='block')return await new Promise((_,reject)=>signal.addEventListener('abort',()=>{aborted=true;reject(signal.reason);}));if(modelMode==='down')throw Error('offline');
+ return [{reply:'老师，约定的小睡结束了。该起来了。',speech:'先生、仮眠の時間が終わりました。'},{reply:'老师，慢慢睁开眼睛吧。',speech:'先生、そろそろ目を開けてください。'}];};
+ engine.services.speech=async text=>{(engine.read().reminding?tts:confirmationCalls).push(text);return {audio:'AA=='};};
+ globalThis.engineFixture={request:async(route,body)=>({revision:1,...body})};
+ engine.modules=async name=>({conversation:{Conversation:class{histories={plana:[]};cancel(){this.controller?.abort();}},startPlayback:async(_a,signal,started)=>{signal.throwIfAborted();await started();}},audio:{AudioDriver:class{stop(){} ensureContext(){} file(){}}},'reply-lifetime':{ReplyLifetime:class{observe(){} cancel(){} audioEnded(){} audioStarted(){} refreshSubtitle(){}}},'speech-performance':{SpeechMouth:class{reset(){}}}}[name]);
+ await engine.start();engine.settings={...engine.settings,chatVoice:true};
+ const before=Date.now();await engine.send(nap);
+ const proposal=engine.read().reminderProposal;
+ assert.equal(proposal.title,wake.title);
+ assert.ok(!storage.has('plana-reminders-v1'));assert.deepEqual(confirmationCalls,[]);
+ assert.equal(engine.canSend('聊聊'),false);
+ await Promise.all([proposal.resolve(true),proposal.resolve(true)]);
+ let [row]=JSON.parse(storage.get('plana-reminders-v1')),at=+new Date(row.when);
+ assert.ok(at-before>=1800000&&at-before<1803000);
+ assert.equal(row.title,wake.title);assert.equal(row.meaning.action,wake.meaning.action);
+ assert.equal(JSON.stringify(row).includes(nap),false);
+ assert.deepEqual(planCalls[0].utterances,[nap]);
+ assert.equal(engine.read().messages.at(-1).text,wake.confirmation.reply+'\n已设好 · '+row.when.replace('T',' '));
+ assert.deepEqual(confirmationCalls,[wake.confirmation.speech]);
+ await engine.send(exam);await engine.read().reminderProposal.resolve(true);
+ const rows=JSON.parse(storage.get('plana-reminders-v1'));assert.equal(rows[1].title,rest.title);
+ assert.ok((+new Date(rows[1].when)-before)>=7200000);
+ assert.deepEqual(planCalls[1].utterances,[exam]);assert.equal(engine.read().messages.at(-1).text,rest.confirmation.reply+'\n已设好 · '+rows[1].when.replace('T',' '));
+ engine.tickReminders(s=>captions.push(s),at);await engine.scheduledReminder;
+ assert.equal(dueCalls.length,1);assert.equal(dueCalls[0].phase,'due');assert.equal(dueCalls[0].action,wake.meaning.action);assert.ok(!JSON.stringify(dueCalls[0]).includes(nap));
+ assert.notEqual(captions[0],wake.confirmation.reply);assert.equal(captions[0],'老师，约定的小睡结束了。该起来了。');
+ engine.tickReminders(s=>captions.push(s),at+30000);await engine.scheduledReminder;
+ assert.equal(dueCalls.length,1);assert.equal(captions[1],'老师，慢慢睁开眼睛吧。');assert.equal(tts.length,2);
+ engine.perform=async()=>{};await engine.send('收到');engine.tickReminders(s=>captions.push(s),at+60000);assert.equal(captions.length,2);
+ assert.deepEqual(JSON.parse(storage.get('plana-reminders-v1')).map(r=>r.title),[rest.title]);
+ // A delayed due model request is cancelled before it can show a late utterance.
+ modelMode='block';const examAt=+new Date(rows[1].when);engine.tickReminders(s=>captions.push(s),examAt);await new Promise(setImmediate);
+ assert.equal(engine.read().reminding,true);assert.ok(engine.canSend('我在'));await engine.send('我在');assert.equal(aborted,true);
+ engine.tickReminders(s=>captions.push(s),examAt+30000);assert.equal(captions.length,2);
+ // Never claim a write if model output or storage fails.
+ modelMode='down';await engine.send('明早七点提醒我开会');assert.match(engine.read().messages.at(-1).text,/尚未创建/);
+ assert.equal(JSON.parse(storage.get('plana-reminders-v1')).length,0);
+ delete globalThis.localStorage;
+});
+
+test('implicit requests are bounded, confirmation stays exclusive, stale or cancelled proposals never write or speak',async()=>{
+ const storage=new Map(),seen=[],plans=[],spoken=[],ordinary=[];
+ globalThis.localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
+ globalThis.engineFixture={provider:async params=>{
+   const input=JSON.parse(params.messages.at(-1).content);seen.push(input);
+   return JSON.stringify({remind:input.text.includes('别让我忘')});
+ }};
+ const e=new ChatEngine();
+ e.services.cancel=()=>{};e.services.userMessage=()=>{};
+ e.conversation={histories:{plana:[]},cancel(){},clear(){}};
+ e.update({ready:true,sessionAutoApprove:true});
+ e.perform=async text=>ordinary.push(text);
+ e.playReminderLine=async line=>spoken.push(line);
+ e.services.planReminder=async input=>{
+   plans.push(input);
+   return {title:'喝水',meaning:{v:1,action:'喝水'},confirmation:{reply:'老师，我记下啦。',speech:'はい。'}};
+ };
+ try{
+  await e.send('你好');assert.equal(seen.length,0);
+  await e.send('今晚八点我要开会');assert.equal(seen.length,1);assert.equal(plans.length,0);
+  assert.deepEqual(ordinary,['你好','今晚八点我要开会']);
+  await e.send('明早七点喝水，别让我忘了');
+  const first=e.read().reminderProposal;
+  assert.ok(first.when.endsWith('T07:00'));assert.equal(first.daily,false);
+  assert.equal(seen.length,2);assert.deepEqual(Object.keys(seen[1]).sort(),['phase','text']);
+  assert.equal(e.read().busy,false);
+  assert.ok(!storage.has('plana-reminders-v1'));assert.equal(spoken.length,0);
+  await first.resolve(false);await first.resolve(true);
+  assert.equal(e.read().reminderProposal,undefined);assert.match(e.read().messages.at(-1).text,/没有创建/);
+  await e.send('十分钟后提醒我');await e.send('不用提醒我了');
+  assert.equal(e.read().reminderProposal,undefined);assert.match(e.read().messages.at(-1).text,/没有创建/);
+  await e.send('十分钟后提醒我');await e.send('提醒我喝水');
+  assert.deepEqual(plans.at(-1).utterances,['十分钟后提醒我','提醒我喝水']);
+  assert.equal(seen.length,2);
+  const second=e.read().reminderProposal;
+  const original=Date.now;
+  try{Date.now=()=>+new Date(second.when)+1;await second.resolve(true);}finally{Date.now=original;}
+  assert.match(e.read().messages.at(-1).text,/时间已过/);
+  await e.send('每天七点提醒我喝水');const stale=e.read().reminderProposal;e.clear();await stale.resolve(true);
+  assert.ok(!storage.has('plana-reminders-v1'));assert.equal(spoken.length,0);
+  await e.send('明天提醒我晚上八点喝水');
+  const current=e.read().reminderProposal;
+  assert.ok(current.when.endsWith('T20:00'));
+  globalThis.localStorage.setItem=()=>{throw Error('write failed');};
+  await current.resolve(true);assert.match(e.read().messages.at(-1).text,/没有保存成功/);
+  assert.equal(spoken.length,0);
+  e.services.provider.channel='cloud';
+  await e.send('明天七点提醒我喝水');assert.match(e.read().messages.at(-1).text,/自定义文字模型/);
+  assert.equal(e.read().reminderProposal,undefined);
+ }finally{delete globalThis.localStorage;}
+});
+
+test('a manual task can be dismissed between repeats without a text connection or any speech request',async()=>{
+ const storage=new Map(),key='plana-reminders-v1',at=Date.now();
+ globalThis.localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
+ const e=new ChatEngine(),captions=[];
+ e.services.cancel=()=>{};e.services.userMessage=()=>{};
+ e.conversation={cancel(){this.controller?.abort();}};
+ e.audio={stop(){}};e.pose=async()=>{};
+ e.services.speech=()=>assert.fail('manual text-only task must not use speech');
+ try{
+  storage.set(key,JSON.stringify([{id:'manual',title:'取快递',custom:'',kind:'auto',when:'2026-01-01T08:00',dueAt:at,voice:false,daily:false,last:0}]));
+  e.tickReminders(s=>captions.push(s),at);await e.scheduledReminder;
+  assert.equal(captions.length,1);assert.match(captions[0],/取快递/);
+  assert.equal(e.read().ready,false);assert.equal(e.reminderActive,true);assert.ok(e.canSend('收到'));
+  await e.send('收到');assert.equal(e.reminderActive,false);
+  assert.deepEqual(JSON.parse(storage.get(key)),[]);
+  e.tickReminders(s=>captions.push(s),at+30000);assert.equal(captions.length,1);
+ }finally{delete globalThis.localStorage;}
 });

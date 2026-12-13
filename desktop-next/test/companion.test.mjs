@@ -11,7 +11,8 @@ import {createProactiveController} from '../public/shared/proactive-controller.j
 import {createLiveController} from '../public/shared/live-controller.js';
 const bridge='data:text/javascript,'+encodeURIComponent(['request','speechConfig','speechGenerate','providerConfig','providerGenerate','desktopContext','desktopPresence','desktopTool','liveCommand','emit','on','visionConfig','captureWindow'].map(n=>`export const ${n}=(...a)=>globalThis.fixture.${n}(...a);`).join('\n'));
 const source=await fs.readFile(new URL('../src/companion.ts',import.meta.url),'utf8');
-const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace("'./developer-trace'",JSON.stringify('data:text/javascript,export const traceEvent=()=>{};export const beginChain=()=>"fixture";export const endChain=()=>{};')).replace("'./native'",JSON.stringify(bridge));
+const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace("'./developer-trace'",JSON.stringify('data:text/javascript,export const traceEvent=()=>{};export const beginChain=()=>"fixture";export const endChain=()=>{};')).replace("'./native'",JSON.stringify(bridge))
+  .replace("'./reminder-model.ts'",JSON.stringify(new URL('../src/reminder-model.ts',import.meta.url).href));
 const {Companion}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'));
 globalThis.document={hasFocus:()=>false};
 const provider={channel:'custom',model:'vision-fixture',ready:true,url:'https://vision.fixture/v1'};
