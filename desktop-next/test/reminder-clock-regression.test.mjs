@@ -70,3 +70,33 @@ test('a nonexistent host-local DST hour does not invalidate the same clock in Ja
  assert.equal(item.dueAt,Date.parse('2026-03-08T02:30:00+09:00'));
  assert.equal(item.when,'2026-03-07T12:30');
 }));
+
+test('next weekday with 个 uses next calendar week even across New Year',()=>{
+ for(const [now,expected] of [['2026-12-16T10:00','2026-12-25'],['2026-12-30T10:00','2027-01-08']]){
+  for(const day of ['下个星期五','下星期五','下周五']){
+   const {item}=parseReminder(day+'早上八点提醒我开会',+new Date(now));
+   assert.equal(item.when,expected+'T08:00');
+   assert.equal(item.title,'开会');
+  }
+ }
+});
+
+test('clock seconds are preserved in local and fixed-zone schedules',()=>inZone('Asia/Shanghai',()=>{
+ const now=+new Date(2026,11,16,10);
+ const {item}=parseReminder('明天8:30:45提醒我开会',now);
+ assert.equal(item.title,'开会');
+ assert.equal(item.when,'2026-12-17T08:30:45');
+ assert.equal(item.dueAt,+new Date(2026,11,17,8,30,45));
+ assert.equal(parseReminder('东京时间明天8:30:45提醒我开会',now).item.when,'2026-12-17T07:30:45');
+ assert.equal(parseReminder('每天8:30:45提醒我开会',now).item.when,'2026-12-17T08:30:45');
+ assert.ok(parseReminder('明天8:30:60提醒我开会',now).question);
+}));
+
+test('unsupported intervals ask for clarification instead of creating a one-off',()=>{
+ const now=+new Date(2026,11,16,10);
+ for(const repeat of ['每两天一次','每 2 天一次','隔天','每隔三天','每两个星期']){
+  const result=parseReminder('明天九点提醒我去开会，'+repeat,now);
+  assert.equal(result.item,undefined);
+  assert.match(result.question,/一次性或每天/);
+ }
+});

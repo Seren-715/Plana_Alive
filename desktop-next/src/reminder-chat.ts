@@ -4,7 +4,7 @@ type Draft={title?:string;when?:number;daily?:boolean;day?:string;period?:string
 export type ReminderIntent={draft:Draft;question?:string;cancelled?:true}|{item:Omit<Reminder,'id'|'last'>};
 const digit=String.raw`[0-9零〇一二两三四五六七八九十百]`;
 const num=digit+'+';
-const date=String.raw`(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}月\d{1,2}[日号]|今天|今[早晚]|明天|明[早晚]|大后天|后天|(?:下|这|本)?(?:周|星期)[一二三四五六日天末])`;
+const date=String.raw`(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}月\d{1,2}[日号]|今天|今[早晚]|明天|明[早晚]|大后天|后天|(?:下个?|这个?|本)?(?:周|星期)[一二三四五六日天末])`;
 const rel=new RegExp(`(?:再过|过|在)?\\s*(${num}(?:\\.\\d+)?|半)\\s*(?:个)?\\s*(小时|钟头|分鐘|分钟|秒钟|分|秒)(?:之?后|以后)`);
 // A leading 过/再过 supplies the future direction even without a trailing 后.
 const afterDelay=new RegExp(String.raw`(?:再过|过)\s*(${num}(?:\.\d+)?|半)\s*(?:个)?\s*(小时|钟头|分鐘|分钟|秒钟|分|秒)(?=\s*[,，、]?\s*(?:提醒|叫|喊|唤醒))`);
@@ -16,7 +16,7 @@ const seconds=String.raw`\s*(?:秒钟|秒)\s*`;
 const combinedDelay=new RegExp('(?:再过|过|在)?\\s*(?:('+num+'(?:\\.\\d+)?)'+hours+'(?:(?:('+num+')'+minutes+')(?:('+num+')'+seconds+')?|('+num+')'+seconds+')|('+num+')'+minutes+'('+num+')'+seconds+')'+delayEnd);
 // A bare minute may not consume a count (or a prefix of it): 九点16人 ≠ 09:16.
 const minuteEnd=String.raw`(?:\s*分(?:钟)?|(?!${digit}|\s*(?:个|人|位|名|组|队|场|节|件|条|次|班|本|号|份|页|张|瓶|公里|米|元)))`;
-const abs=new RegExp(`(?:(${date})\\s*)?(早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨)?\\s*(${num})\\s*(?:[:：]\\s*(\\d{1,2})(?!\\d)|[点时](?:(半|一刻|三刻)|\\s*(${num})${minuteEnd})?)`);
+const abs=new RegExp(`(?:(${date})\\s*)?(早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨)?\\s*(${num})\\s*(?:[:：]\\s*(\\d{1,2})(?:[:：](\\d{1,2}))?(?![\\d:：])|[点时](?:(半|一刻|三刻)|\\s*(${num})${minuteEnd})?)`);
 const dateToken=new RegExp(date);
 const periodToken=/早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨/;
 const readDate=(s:string)=>dateToken.exec(s)?.[0];
@@ -101,6 +101,8 @@ type ReadTime={range:string;at:number;error?:string};
 function timeOf(s:string,now:number,daily:boolean,zoneMinutes?:number):ReadTime|null{
  const badTime=(range:string,error:string)=>({range,at:NaN,error});
  const ambiguous='老师，请一次告诉我一个明确的提醒时间。';
+ if(/(?:每\s*(?:隔\s*)?[零〇一二两三四五六七八九十百\d几]+\s*(?:个\s*)?(?:天|日|周|星期|月|年|小时|分钟|秒)|隔天|隔日)/.test(s))
+  return badTime('','目前只支持一次性或每天提醒。请告诉我具体日期和时间，或每天几点提醒。');
  if(/(?:每(?:个?周|星期|月|年|隔|小时|分钟|晚|早)|工作日|下下(?:周|星期)|昨天|前天|昨晚|昨早|下个?月|明年|[一二两三四五六七八九十\d]+天后)/.test(s))return badTime('','老师，请说一个具体日期和时间，或者每天的固定时间。');
  const relative=delay(s);
  if(zoneMinutes!==undefined){
@@ -118,18 +120,19 @@ function timeOf(s:string,now:number,daily:boolean,zoneMinutes?:number):ReadTime|
  const a=abs.exec(s);
  if(!a)return null;
  // Date and daypart may be separated from the clock by the user's request.
- const [raw,attachedDay,attachedPeriod,hour='',colon,quarter,minute]=a;
+ const [raw,attachedDay,attachedPeriod,hour='',colon,secondsText,quarter,minute]=a;
  const rest=s.replace(raw,'');
  const day=attachedDay||readDate(rest)||'',period=attachedPeriod||readPeriod(rest)||'';
  if(abs.test(rest)||[...s.matchAll(new RegExp(date,'g'))].length>1||
     [...s.matchAll(new RegExp(periodToken,'g'))].length>1||/(?:或(?:者)?|还是|到|至|[-~])\s*[零〇一二两三四五六七八九十\d]+\s*[点时]/.test(s.replace(raw,'')))return badTime(raw,ambiguous);
  let h=number(hour);
+ const sec=Number(secondsText??0);
  const min=colon?+colon:quarter?({半:30,一刻:15,三刻:45}[quarter]??0):minute?number(minute):0;
  const p=period||(day.endsWith('晚')?'晚上':day.endsWith('早')?'早上':'');
  const bad=(error:string)=>({range:raw,at:NaN,error});
  if((day.endsWith('早')&&period&&!/上午|早晨|早上/.test(period))||(day.endsWith('晚')&&period&&!/晚上|夜里|傍晚/.test(period))||
     (/早上|早晨|上午|凌晨/.test(p)&&h>12)||(/下午|傍晚|晚上|夜里/.test(p)&&h===0))return bad('这个时间无效，老师能再说一下具体几点吗？');
- if(!Number.isInteger(h)||!Number.isInteger(min)||min>59||h>23||h<0||(h===0&&p!==""&&p!=="凌晨"))return bad('这个时间无效，老师能再说一下具体几点吗？');
+ if(!Number.isInteger(h)||!Number.isInteger(min)||sec>59||min>59||h>23||h<0||(h===0&&p!==""&&p!=="凌晨"))return bad('这个时间无效，老师能再说一下具体几点吗？');
  const midnightCarry=h===12&&/晚上|夜里/.test(p);
  if((p==='凌晨'&&h===12)||midnightCarry)h=0;
  else if(/下午|傍晚|晚上|夜里/.test(p)&&h<12)h+=12;
@@ -155,10 +158,10 @@ function timeOf(s:string,now:number,daily:boolean,zoneMinutes?:number):ReadTime|
   else d.setUTCDate(d.getUTCDate()+(target-d.getUTCDay()+7)%7);
  }
  if(midnightCarry)d.setUTCDate(d.getUTCDate()+1);
- d.setUTCHours(h,min,0,0);
+ d.setUTCHours(h,min,sec,0);
  const instant=()=>{
   if(zoneMinutes!==undefined)return +d-zoneMinutes*60000;
-  const local=new Date(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),h,min);
+  const local=new Date(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),h,min,sec);
   return local.getHours()===h&&local.getMinutes()===min&&local.getDate()===d.getUTCDate()?+local:NaN;
  };
  let at=instant();
