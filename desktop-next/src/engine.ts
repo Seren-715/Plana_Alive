@@ -8,7 +8,8 @@ import {Companion,type Approval} from './companion';
 import {request,emit,on,setSessionConsent,providerGenerate,type Settings,defaultSettings} from './native';
 export type Message={id:number;role:'user'|'assistant';text:string;at:number;kind?:'reminder'};
 type ChatTask=Extract<ReminderIntent,{item:unknown}>['item'];
-export type ReminderProposal={title:string;when:string;daily:boolean;voice:boolean;resolve:(accept:boolean)=>Promise<void>};
+export const reminderConfirmSeconds=60;
+export type ReminderProposal={title:string;when:string;daily:boolean;voice:boolean;expiresAt:number;resolve:(accept:boolean)=>Promise<void>};
 export type Snapshot={reminderProposal?:ReminderProposal;reminding?:boolean;updating?:boolean;updateStatus?:string;sessionAutoApprove?:boolean;ready:boolean;busy:boolean;status:string;messages:Message[];error:string;model:string;awareness?:any;live?:any;approval?:Approval;mode?:string;visionStatus?:string;release?:any};
 export class ChatEngine{
   snapshot:Snapshot={ready:false,busy:false,status:'正在准备本地角色…',messages:[],error:'',model:''};
@@ -24,6 +25,7 @@ export class ChatEngine{
   private reminderDraft?:Extract<ReminderIntent,{draft:unknown}>['draft'];
   private draftTurns:string[]=[];
   private planController?:AbortController;
+  private proposalTimer?:ReturnType<typeof setTimeout>;
   private dueWords=new Map<string,{key:string;deadline:number;lines:ReminderWords[];retryAt:number}>();
   private sending=false;
   private deliveries=new ReminderDeliveries();
@@ -141,14 +143,17 @@ export class ChatEngine{
     if(this.mode!=='chat')return false;
     const now=submittedAt,provider=this.services.provider;
     let intent=parseReminder(text,now,this.reminderDraft);
+    let modelIntent=false;
     const custom=this.snapshot.ready&&this.conversation&&provider?.ready&&provider.channel==='custom';
     if(!intent&&custom&&maySuggestReminder(text)){
       const ctrl=new AbortController();this.planController=ctrl;
       this.update({busy:true,error:'',status:'普拉娜正在确认你的意思…'});
       try{
-        const selected=await classifyReminder(text,provider,providerGenerate,ctrl.signal);
+        modelIntent=await classifyReminder(text,provider,providerGenerate,ctrl.signal);
         ctrl.signal.throwIfAborted();
-        if(selected)intent=parseReminder(text,now,undefined,true);
+        // A positive verdict only admits this utterance to the local parser.
+        // In particular, do not recycle an old draft's subject for a new timed request.
+        if(modelIntent)intent=parseReminder(text,now,this.reminderDraft,true);
       }catch{if(ctrl.signal.aborted)return true;}
       finally{
         if(this.planController===ctrl)this.planController=undefined;
@@ -156,7 +161,7 @@ export class ChatEngine{
       }
     }
     if(!intent){this.reminderDraft=undefined;this.draftTurns=[];return false;}
-    const standalone=this.reminderDraft&&parseReminder(text,now);
+    const standalone=this.reminderDraft&&parseReminder(text,now,undefined,modelIntent);
     const utterances=[...(standalone&&'item' in standalone?[]:this.draftTurns),text].slice(-4);
     if('draft' in intent){
       this.reminderDraft=intent.cancelled?undefined:intent.draft;
@@ -179,8 +184,10 @@ export class ChatEngine{
       if(!this.futureTask(text,item,submittedAt))return true;
       // No timer write, history of success or TTS while the user decides.
       // This is distinct from desktop action consent, even in auto-approve mode.
-      const proposal:ReminderProposal={title:plan.title,when:item.when,daily:item.daily,voice:item.voice,
+      const expiresAt=Math.min(Date.now()+reminderConfirmSeconds*1000,scheduledReminderAt(item));
+      const proposal:ReminderProposal={title:plan.title,when:item.when,daily:item.daily,voice:item.voice,expiresAt,
         resolve:accept=>this.finishProposal(proposal,accept,text,item,plan,submittedAt)};
+      this.proposalTimer=setTimeout(()=>this.expireProposal(proposal,text,submittedAt),Math.max(0,expiresAt-Date.now()));
       this.update({reminderProposal:proposal,status:'请确认是否设置定时任务'});
       void emit('panel-attention',{}).catch(()=>{});
     }catch(e){
@@ -202,11 +209,24 @@ export class ChatEngine{
     }
     return true;
   }
+  private closeProposal(patch:Partial<Snapshot>={}){
+    clearTimeout(this.proposalTimer);
+    this.proposalTimer=undefined;
+    this.update({...patch,reminderProposal:undefined});
+  }
+  private expireProposal(proposal:ReminderProposal,text:string,submittedAt:number){
+    if(this.snapshot.reminderProposal!==proposal)return;
+    const status='确认时间已过，这条定时任务没有创建。';
+    this.closeProposal({status});
+    this.appendExchange(text,status,submittedAt);
+  }
   private async finishProposal(proposal:ReminderProposal,accept:boolean,text:string,item:ChatTask,plan:ReminderPlan,submittedAt:number){
     const respond=(reply:string)=>this.localReply(text,reply,submittedAt);
     if(this.snapshot.reminderProposal!==proposal)return;
+    // A resumed WebView may deliver a click before its throttled timer.
+    if(Date.now()>=proposal.expiresAt)return this.expireProposal(proposal,text,submittedAt);
     if(accept&&(this.snapshot.busy||this.snapshot.updating))return;
-    this.update({reminderProposal:undefined});
+    this.closeProposal();
     if(!accept){respond('好的，这条定时任务没有创建。');return;}
     if(!this.futureTask(text,item,submittedAt))return;
     // Re-read immediately before saving. Other timers may have fired during
@@ -309,7 +329,7 @@ export class ChatEngine{
     try{
       const reminder=this.deliveries.respond(this.mode==='chat'&&!this.reminderDraft?text:'',submittedAt);
       const pending=this.scheduledReminder;
-      let hadReminder=this.repeats.pending||!!pending;
+      let hadReminder=this.repeats.pending||!!pending,stopped=false;
       try{
         // A reply may arrive before the first timer tick on startup. Restore only
         // previously dispatched timers, without announcing a queued sibling.
@@ -317,14 +337,14 @@ export class ChatEngine{
           this.repeats.pulse(readReminders(),submittedAt,false,saveReminders);
           hadReminder=this.repeats.pending;
         }
-        this.repeats.dismiss(readReminders(),saveReminders);
+        stopped=this.repeats.dismiss(readReminders(),saveReminders);
       }
       catch(error){this.diagnostic('reminder_state_failed',{error});}
       if(pending){this.stop();await pending.catch(()=>{});}
       this.services.cancel();this.services.userMessage(text);
       if(!reminder&&await this.handleReminder(text,submittedAt))return;
       if(!this.snapshot.ready){
-        if(hadReminder)this.localReply(text,'这轮提醒已停止。聊天回复通道暂未连接。',submittedAt);
+        if(hadReminder)this.localReply(text,stopped?'这轮提醒已停止。聊天回复通道暂未连接。':'聊天回复通道暂未连接。',submittedAt);
         return;
       }
       this.update({busy:true,error:''});
@@ -382,13 +402,13 @@ export class ChatEngine{
     try{const controller=new AbortController();this.conversation.controller=controller;await this.audio.ensureContext();this.lifetime.expectAudio();this.player.src=`/voices/np0035_work_talk_${index+1}.ogg`;await this.audio.file(this.player);const {startPlayback}=await this.modules('conversation');await startPlayback(this.player,controller.signal,async()=>{this.lifetime.audioStarted();await this.pose({mouthMode:'auto',expression:lines[index][1],subtitle:lines[index][0]},controller.signal);},true);this.lifetime.audioEnded();this.update({status:'播放结束'});}catch(e){this.lifetime.audioEnded();if(!(e instanceof DOMException&&e.name==='AbortError'))this.update({error:String(e)});}finally{this.audio.stop();this.conversation.controller=null;this.update({busy:false});}
   }
   stop(){this.planController?.abort();this.conversation?.cancel();this.lifetime?.cancel();this.lifetime?.audioEnded();this.mouth?.reset();this.player.pause();this.audio?.stop();}
-  async stopAndReset(){this.update({reminderProposal:undefined});this.services.cancel();this.stop();try{await request('/api/action',{action:'stop'});}catch(error){this.update({error:String(error)});}}
+  async stopAndReset(){this.closeProposal();this.services.cancel();this.stop();try{await request('/api/action',{action:'stop'});}catch(error){this.update({error:String(error)});}}
   clear(){
     this.reminderDraft=undefined;this.draftTurns=[];this.activeExchange=undefined;
     this.services.cancel();this.stop();this.conversation?.clear();
     const cleared=this.deliveries.clear();
-    this.update({reminderProposal:undefined,messages:[],busy:false,
+    this.closeProposal({messages:[],busy:false,
       status:cleared?'老师，想聊点什么？':'当前对话已清空，但本机提醒记录未能清除'});
   }
-  dispose(){this.update({reminderProposal:undefined});this.services.dispose();this.offs.forEach(fn=>fn());this.stop();this.audio?.dispose();if(this.objectURL)URL.revokeObjectURL(this.objectURL);}
+  dispose(){this.closeProposal();this.services.dispose();this.offs.forEach(fn=>fn());this.stop();this.audio?.dispose();if(this.objectURL)URL.revokeObjectURL(this.objectURL);}
 }

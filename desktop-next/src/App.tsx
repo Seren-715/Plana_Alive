@@ -15,7 +15,7 @@ import {defaultSettings,initialize,saveSettings,importSettings,showCharacter,nat
 import {FeatureSettings,ProviderForm} from './FeatureSettings';
 import {createAutomaticUpdater,smallPatchAvailable,formatBytes} from './auto-update';
 import {checkReleases,showPanel,installUpdate} from './native';
-import {ChatEngine,type ReminderProposal} from './engine';
+import {ChatEngine,reminderConfirmSeconds,type ReminderProposal} from './engine';
 import {ReminderSettings} from './ReminderSettings';
 import {reminderLine,type Reminder} from './reminders';
 import './reminder-confirm.css';
@@ -63,6 +63,7 @@ function ConfirmTask({proposal,busy}:{proposal:ReminderProposal;busy:boolean}){
     <div id="reminder-details">
       <strong>{proposal.title}</strong>
       <p><time dateTime={proposal.when}>{proposal.when.replace('T',' ')}</time> · {proposal.daily?'每天':'仅一次'}</p>
+      <small>请在 {reminderConfirmSeconds} 秒内且在任务到点前确认，否则自动取消。</small>
       <small>按电脑本地时间，到点每 30 秒提醒一次。回复消息或满 5 分钟后停止。到点时会向自定义文字模型发送任务摘要和时间。{proposal.voice?'台词会交给已配置的语音服务播报。':'本次仅显示文字。'}</small>
     </div>
     <div className="feature-actions">

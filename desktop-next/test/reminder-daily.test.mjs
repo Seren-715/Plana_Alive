@@ -95,22 +95,49 @@ test('daily: no stale catch-up window after expiry, even if dispatch never compl
   assert.deepEqual(legacy.pulse(at+35000),[]);
 });
 
-test('daily: dismissing in-flight work cannot discard queued daily or one-off jobs',()=>{
+test('daily: cancelling an unseen dispatch preserves it and queued daily or one-off jobs',()=>{
   const f=fixture([daily,{...daily,id:'other'},{...daily,id:'once',daily:false}]);
   const [selected]=f.pulse(at);
   assert.equal(selected.row.id,'d');
   assert.equal(f.rows[1].last,0);
   f.dismiss();
   f.shown([selected],at+1000);
+  assert.equal(f.rows[0].delivery.shownSlot,-1);
   f.restart();
-  assert.equal(f.pulse(at+3000)[0].row.id,'other');
-  f.dismiss();
-  f.restart();
-  assert.equal(f.pulse(at+5000)[0].row.id,'once');
-  f.dismiss();
+  for(const [id,delay] of [['d',2000],['other',3000],['once',5000]]){
+    const due=f.pulse(at+delay);
+    assert.equal(due[0].row.id,id);
+    f.shown(due,at+delay);
+    f.dismiss();
+    f.restart();
+  }
   assert.deepEqual(f.rows.map(x=>x.id),['d','other']);
   assert.deepEqual(f.pulse(at+60000),[]);
   assert.deepEqual(f.pulse(tomorrow,true,2).map(x=>x.row.id),['d','other']);
+});
+
+for(const repeat of [false,true])test(`in-flight ${repeat?'daily':'one-off'} dispatch retries in the same slot, but not after display`,()=>{
+  const f=fixture([{...daily,daily:repeat}]);
+  const interrupted=f.pulse(at);
+  f.dismiss();
+  assert.equal(f.rows[0].delivery.shownSlot,-1);
+  assert.deepEqual(f.pulse(at+500,false),[]);
+  const retry=f.pulse(at+1000);
+  assert.deepEqual(retry.map(d=>[d.slot,d.deadline]),[[0,at+300000]]);
+  // A late callback from the cancelled attempt must not acknowledge its replacement.
+  f.shown(interrupted,at+1100);
+  assert.equal(f.rows[0].delivery.shownSlot,-1);
+  assert.deepEqual(f.pulse(at+1200,false),[]);
+  f.shown(retry,at+1500);
+  assert.equal(f.rows[0].delivery.shownAt,at+1500);
+  assert.deepEqual(f.pulse(at+31000),[]);
+  assert.equal(f.pulse(at+31500)[0].slot,1);
+  // Interrupting a repeat, unlike a first attempt, really ends this round.
+  f.dismiss();
+  assert.equal(f.rows.length,repeat?1:0);
+  f.restart();
+  assert.deepEqual(f.pulse(at+60000),[]);
+  assert.equal(f.pulse(tomorrow).length,repeat?1:0);
 });
 
 test('daily: time-zone changes neither restart the five-minute window nor replay the same local date',()=>{
@@ -137,7 +164,9 @@ test('daily: a reservation write failure is retried; a failed dismissal stays pe
   assert.throws(()=>queue.pulse(rows,at,true,fail),/disk full/);
   assert.equal(queue.pending,false);
   assert.equal(rows[0].last,0);
-  assert.equal(queue.pulse(rows,at+1000,true,store).length,1);
+  const due=queue.pulse(rows,at+1000,true,store);
+  assert.equal(due.length,1);
+  queue.shown(due,rows,store,at+1500);
   assert.throws(()=>queue.dismiss(rows,fail),/disk full/);
   assert.deepEqual(queue.pulse(rows,at+35000,true,store),[]);
   assert.equal(rows[0].delivery,undefined);

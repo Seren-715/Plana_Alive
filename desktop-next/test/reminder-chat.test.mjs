@@ -43,7 +43,9 @@ test('dismissal stops this occurrence without cancelling future or daily reminde
  const when='2026-12-11T20:15',at=reminderAt(when);
  let rows=[{id:'1',title:'喝水',kind:'auto',custom:'',when,daily:true,voice:true,last:0},{id:'2',title:'睡觉',kind:'auto',custom:'',when:'2026-12-11T22:00',daily:false,voice:false,last:0}];
  const queue=new ReminderRepeats(), fire=(t,ready=true)=>queue.pulse(rows,t,ready,next=>{rows=next;});
- assert.equal(fire(at)[0].row.id,'1');
+ const due=fire(at);
+ assert.equal(due[0].row.id,'1');
+ queue.shown(due,rows,next=>{rows=next;},at);
  queue.dismiss();
  assert.deepEqual(fire(at+30000),[]);
  assert.equal(fire(reminderAt(rows[1].when))[0].row.id,'2');
@@ -126,6 +128,7 @@ test('dispatching one reminder does not spend another reminder slot',()=>{
  const queue=new ReminderRepeats();
  const first=queue.pulse(rows,at,true,store,1);
  assert.deepEqual(first.map(d=>d.row.id),['a']);
+ queue.shown(first,rows,store,at);
  queue.dismiss(rows,store);
  assert.deepEqual(rows.map(r=>r.id),['b']);
  assert.deepEqual(queue.pulse(rows,at+1000,true,store,1).map(d=>d.row.id),['b']);

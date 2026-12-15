@@ -123,7 +123,7 @@ export function occurrence(r:Reminder,now:number){
 const withoutDelivery=({delivery:_,...row}:Reminder):Reminder=>row;
 export const REMINDER_REPEAT_MS=30000;
 export const REMINDER_WINDOW_MS=5*60000;
-type Active={row:Reminder;at:number;start:number;slot:number;shownAt?:number};
+type Active={row:Reminder;at:number;start:number;slot:number;shownAt?:number;attempt?:Due};
 type Due={row:Reminder;deadline:number;slot:number;shownAt?:number};
 export const stillDue=(r:Reminder,d:Due)=>r.id===d.row.id&&sameSchedule(r,d.row)&&r.last===d.row.last&&r.delivery?.start===d.row.delivery?.start&&r.title===d.row.title&&r.kind===d.row.kind&&r.voice===d.row.voice&&r.custom===d.row.custom&&JSON.stringify(r.meaning)===JSON.stringify(d.row.meaning);
 const slotTime=(d:Due)=>d.deadline-REMINDER_WINDOW_MS+d.slot*REMINDER_REPEAT_MS;
@@ -146,19 +146,26 @@ export class ReminderRepeats{
   return next;
  }
  dismiss(rows?:Reminder[],persist?:(next:Reminder[])=>void){
+  let stopped=false;
   for(const [id,x] of this.active){
-   if(x.slot<0)continue; // Queued, not yet announced or in progress.
-   this.dismissed.set(id,x);
+   if(x.slot<0)continue; // Queued sibling.
+   // Cancel the in-flight attempt, not an unseen occurrence. Leaving its
+   // reservation in storage allows the next idle tick to retry the same slot.
    this.active.delete(id);
+   if(x.shownAt===undefined&&(x.row.delivery?.shownSlot??-1)<0)continue;
+   this.dismissed.set(id,x);
+   stopped=true;
   }
   if(rows&&persist)this.removeDismissed(rows,persist);
+  return stopped;
  }
  shown(due:Due[],rows:Reminder[],persist:(next:Reminder[])=>void,now=0){
   const delivered=new Map(due.map(x=>[x.row.id,x]));
   let dirty=false;
   const next=rows.map(r=>{
    const d=delivered.get(r.id),active=this.active.get(r.id);
-   if(!d||!active||!r.delivery||!stillDue(r,d)||active.start!==r.delivery.start||
+   // The interrupted attempt and its retry may share the same slot.
+   if(!d||!active||active.attempt!==d||!r.delivery||!stillDue(r,d)||active.start!==r.delivery.start||
       active.slot!==d.slot||r.delivery.shownSlot>=d.slot||now>=d.deadline)return r;
    active.shownAt=Math.max(slotTime(d),now);
    dirty=true;
@@ -201,7 +208,7 @@ export class ReminderRepeats{
    const state=row.delivery;
    if(state&&now>=state.start&&now<state.start+REMINDER_WINDOW_MS){
     const prior=prev&&prev.start===state.start&&sameSchedule(row,prev.row)?prev:undefined;
-    active.set(row.id,{row,at:row.last,start:state.start,slot:Math.max(prior?.slot??-1,state.shownSlot),shownAt:prior?.shownAt??state.shownAt});
+    active.set(row.id,{row,at:row.last,start:state.start,slot:Math.max(prior?.slot??-1,state.shownSlot),shownAt:prior?.shownAt??state.shownAt,attempt:prior?.attempt});
    }
    next.push(row);
   }
@@ -218,7 +225,8 @@ export class ReminderRepeats{
      dirty=true;
     }
     x.slot=slot;
-    out.push({row:x.row,deadline:x.start+REMINDER_WINDOW_MS,slot});
+    x.attempt={row:x.row,deadline:x.start+REMINDER_WINDOW_MS,slot};
+    out.push(x.attempt);
    }
   }
   // Publish neither the dispatch nor its in-memory slot if storage fails.
