@@ -18,7 +18,7 @@ export class ChatEngine{
   mode="chat";
   private events:any[]=[];private offs:Array<()=>void>=[];private voiceIndex=0;
   private subscribers=new Set<()=>void>();private conversation:any;private audio:any;private lifetime:any;private mouth:any;
-  private activeExchange?:{submittedAt:number;reminder?:Delivery};
+  private activeExchange?:{submittedAt:number;reminder?:Delivery;voiceCall?:boolean};
   private state:any;private objectURL?:string;private player=new Audio();private id=0;private loading?:Promise<void>;
   private repeats=new ReminderRepeats();
   private scheduledReminder?:Promise<void>;
@@ -34,6 +34,9 @@ export class ChatEngine{
     return {id:++this.id,role:'assistant',kind:'reminder',text:d.caption,at:d.at};
   }
   private chat(body:any,signal:AbortSignal){
+    // An automatically transcribed utterance is chat, not permission to use
+    // desktop tools, capture a window, or create or dismiss a scheduled task.
+    if(this.activeExchange?.voiceCall)return this.services.rawChat({...body,voiceCall:true},signal);
     const reminder=this.activeExchange?.reminder;
     if(!reminder||!this.sending||body.desktop||body.liveContext)return this.services.chat(body,signal);
     // Only this particular user turn may quote a recent delivery. Never modify
@@ -120,7 +123,7 @@ export class ChatEngine{
   }
   async perform(text:string,chat=true,voice=this.settings.chatVoice,options:any={},reminder?:Delivery){
     const chain=beginChain('开始处理',{text,chat,voice});
-    const exchange={submittedAt:options.submittedAt??Date.now(),reminder};
+    const exchange={submittedAt:options.submittedAt??Date.now(),reminder,voiceCall:options.voiceCall===true};
     this.activeExchange=exchange;
     try{await this.conversation.run(text,'plana',chat,voice,options);}
     finally{
@@ -320,6 +323,25 @@ export class ChatEngine{
       release();
       if(error?.name!=='AbortError')this.diagnostic('reminder_delivery_failed',{error});
     });
+  }
+  async sendCall(text:string,signal:AbortSignal){
+    text=text.trim();
+    if(signal.aborted||this.snapshot.busy||this.snapshot.approval||this.mode!=='chat'||
+       !this.snapshot.ready||!this.settings.chatVoice||!this.canSend(text))return false;
+    this.sending=true;
+    const stop=()=>{if(this.activeExchange?.voiceCall)this.stop();};
+    signal.addEventListener('abort',stop,{once:true});
+    try{
+      this.services.touch();
+      this.update({busy:true,error:'',status:'模型正在回复…'});
+      signal.throwIfAborted();
+      await this.perform(text,true,true,{voiceCall:true});
+      return !signal.aborted&&!this.snapshot.error;
+    }finally{
+      signal.removeEventListener('abort',stop);
+      this.sending=false;
+      this.update({busy:false});
+    }
   }
   async send(text:string){
     text=text.trim();
