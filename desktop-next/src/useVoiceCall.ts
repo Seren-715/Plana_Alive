@@ -14,5 +14,6 @@ export function useVoiceCall(engine:ChatEngine){
     return ()=>{window.removeEventListener('pagehide',session.hangup);session.hangup();};
   },[session]);
   const {connect,hangup,toggleMute,interrupt,retry}=session;
-  return {...state,start:()=>session.start(true),connect,hangup,toggleMute,interrupt,retry};
+  return {...state,start:()=>session.start(true),connect,hangup,toggleMute,interrupt,retry,
+    getOutputVolume:engine.getCallOutputVolume,setOutputVolume:engine.setCallOutputVolume};
 }

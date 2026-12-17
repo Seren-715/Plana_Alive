@@ -5,9 +5,10 @@ import type {CallState} from './call-session';
 import type {useVoiceCall} from './useVoiceCall';
 
 type VoiceCall=ReturnType<typeof useVoiceCall>;
-export type SurfaceState=CallState & {session:string; since:number; pending:boolean};
+export type SurfaceState=CallState & {session:string; since:number; pending:boolean; outputVolume:number; volumeRevision:number};
 export type SurfaceAction='ready'|'hangup'|'toggleMute'|'interrupt'|'retry';
-export type SurfaceCommand={session:string; action:SurfaceAction};
+export type SurfaceCommand={session:string; action:SurfaceAction} |
+  {session:string; action:'setOutputVolume'; volume:number; revision:number};
 
 const command='voice-call-action';
 const status='voice-call-status';
@@ -25,7 +26,7 @@ export function useVoiceCallSurface(call:VoiceCall,pending:boolean,notify:(messa
     if(!call.active)return;
     const session=crypto.randomUUID();
     let stopped=false,ready=false,since=0,lastContact=performance.now(),timer:ReturnType<typeof setInterval>|undefined;
-    let checking=false,confirmedMinimized=false;
+    let checking=false,confirmedMinimized=false,volumeRevision=0;
     let probeTimeout:ReturnType<typeof setTimeout>|undefined;
     const offs:Array<()=>void>=[];
     const fail=()=>{
@@ -67,7 +68,8 @@ export function useVoiceCallSurface(call:VoiceCall,pending:boolean,notify:(messa
       if(!c.active)return;
       if(!since&&c.phase!=='opening'&&c.phase!=='error')since=Date.now();
       const state:SurfaceState={session,active:true,phase:c.phase,muted:c.muted,level:c.level,error:c.error.slice(0,140),
-        transcript:c.transcript.slice(0,220),reply:c.reply.slice(0,220),since,pending};
+        transcript:c.transcript.slice(0,220),reply:c.reply.slice(0,220),since,pending,
+        outputVolume:c.getOutputVolume(),volumeRevision};
       const key=JSON.stringify(state);
       if(force||key!==last){
         last=key;
@@ -80,11 +82,20 @@ export function useVoiceCallSurface(call:VoiceCall,pending:boolean,notify:(messa
     let opening:Promise<void>|undefined;
     const init=async()=>{
       const off=await listen<SurfaceCommand>(command,({payload})=>{
-        if(stopped||payload.session!==session)return;
+        if(stopped||payload?.session!==session)return;
         const action=payload.action;
         if(action==='ready'){
           if(!ready){ready=true;current.current.call.connect();}
           lastContact=performance.now(); publish(true);return;
+        }
+        if(action==='setOutputVolume'){
+          const {volume,revision}=payload;
+          if(!ready||!Number.isSafeInteger(revision)||revision<=volumeRevision)return;
+          if(current.current.call.setOutputVolume(volume)){
+            volumeRevision=revision;
+            publish(true);
+          }
+          return;
         }
         if(action==='hangup'||action==='toggleMute'||action==='interrupt'||action==='retry')current.current.call[action]();
       },{target:{kind:'WebviewWindow',label:'main'}});

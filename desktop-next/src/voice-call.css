@@ -27,12 +27,24 @@ html[data-theme=light] .call-surface{
 .call-surface button{cursor:pointer;background:none;border:0;color:inherit;padding:0;transition:color .15s,background .15s;box-shadow:none}
 .call-surface button:focus-visible{outline:2px solid var(--call-ink);outline-offset:3px}
 .call-surface button:disabled{cursor:default;opacity:.48}
-.call-title{display:flex;align-items:center;flex:none;width:100%;padding:10px 14px 0 20px;gap:4px;z-index:2}
+.call-title{position:relative;display:flex;align-items:center;flex:none;width:100%;padding:10px 14px 0 20px;gap:4px;z-index:2}
 .call-title div{font-weight:600;letter-spacing:.08em;color:var(--call-dim);height:32px;display:flex;align-items:center;gap:9px;flex:1;font-size:12px;cursor:move}
 .call-title div svg{pointer-events:none;color:var(--call-ink);flex:none}
 .call-title button{height:32px;width:32px;flex:none;display:grid;place-items:center;color:var(--call-dim);border-radius:10px}
 .call-title button[aria-pressed=true]{color:var(--call-ink)}
 .call-title button:hover{background:var(--call-faint)}
+.call-volume-menu{display:grid;flex:none}
+.call-title .call-volume-toggle[aria-expanded=true]{color:var(--call-ink);background:var(--call-faint)}
+.call-volume-panel{
+  position:absolute;z-index:1;right:14px;top:calc(100% + 6px);width:min(224px,calc(100% - 28px));
+  padding:11px 13px 10px;border:1px solid color-mix(in srgb,var(--call-ink) 27%,var(--call-faint));border-radius:14px;
+  background:color-mix(in srgb,var(--call-bg) 93%,var(--call-ink));box-shadow:0 8px 22px #25152e40;color:var(--call-text)
+}
+.call-volume-panel label{display:flex;justify-content:space-between;align-items:baseline;font-size:12px;font-weight:600}
+.call-volume-panel strong{color:var(--call-ink);font-size:12px;font-variant-numeric:tabular-nums}
+.call-volume-panel input[type=range]{width:100%;height:24px;display:block;margin:4px 0 3px;accent-color:var(--call-ink);cursor:pointer}
+.call-volume-panel input[type=range]:focus-visible{outline:2px solid var(--call-ink);outline-offset:2px;border-radius:5px}
+.call-volume-panel small{display:block;color:var(--call-dim);font-size:10px;line-height:1.4}
 .call-art{display:grid;place-items:center;width:100%;height:100%;min-width:0;min-height:0;position:relative;flex:1 1 0;cursor:move;container-type:size}
 .call-art *{pointer-events:none}
 .call-orbit,.call-portrait{position:absolute;display:grid;place-items:center;border-radius:50%;aspect-ratio:1}

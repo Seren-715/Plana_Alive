@@ -1,4 +1,5 @@
 import {beginChain,endChain,traceEvent} from './developer-trace';
+import {readCallVolume,saveCallVolume,validCallVolume} from './call-volume';
 import {ReminderDeliveries,deliveryHistory,retentionMs,type Delivery} from './reminder-context.ts';
 import {parseReminder,wantsReminder,maySuggestReminder,type ReminderIntent} from './reminder-chat';
 import {readReminders,saveReminders,asLocalInput,reminderLine,scheduledReminderAt,reminderReceipt,stillDue,ReminderRepeats,type Reminder} from './reminders';
@@ -20,6 +21,7 @@ export class ChatEngine{
   private subscribers=new Set<()=>void>();private conversation:any;private audio:any;private lifetime:any;private mouth:any;
   private activeExchange?:{submittedAt:number;reminder?:Delivery;voiceCall?:boolean};
   private state:any;private objectURL?:string;private player=new Audio();private id=0;private loading?:Promise<void>;
+  private callOutputVolume=readCallVolume();
   private repeats=new ReminderRepeats();
   private scheduledReminder?:Promise<void>;
   private reminderDraft?:Extract<ReminderIntent,{draft:unknown}>['draft'];
@@ -30,6 +32,16 @@ export class ChatEngine{
   private sending=false;
   private deliveries=new ReminderDeliveries();
   constructor(){this.snapshot.messages=this.deliveries.items.map(d=>this.reminderMessage(d));}
+  getCallOutputVolume=()=>this.callOutputVolume;
+  setCallOutputVolume=(value:unknown)=>{
+    if(!validCallVolume(value))return false;
+    if(value!==this.callOutputVolume){
+      this.callOutputVolume=value;
+      this.audio?.setOutputLevel(value/100);
+      saveCallVolume(value);
+    }
+    return true;
+  };
   private reminderMessage(d:Delivery):Message{
     return {id:++this.id,role:'assistant',kind:'reminder',text:d.caption,at:d.at};
   }
@@ -67,7 +79,8 @@ export class ChatEngine{
         play:async(value:{audio:string},signal:AbortSignal,onStarted:()=>Promise<void>,waitForEnd:boolean)=>{
           if(this.objectURL)URL.revokeObjectURL(this.objectURL);
           this.objectURL=URL.createObjectURL(new Blob([Uint8Array.from(atob(value.audio),c=>c.charCodeAt(0))],{type:'audio/wav'}));
-          this.player.src=this.objectURL;await this.audio.file(this.player);signal.throwIfAborted();
+          const output=this.activeExchange?.voiceCall?()=>this.callOutputVolume/100:undefined;
+          this.player.src=this.objectURL;await this.audio.file(this.player,output);signal.throwIfAborted();
           await startPlayback(this.player,signal,async()=>{this.lifetime.audioStarted();await onStarted();},waitForEnd);
           this.audio.stop();this.lifetime.audioEnded();
         }});

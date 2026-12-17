@@ -1,9 +1,10 @@
-import {useCallback,useEffect,useState} from 'react';
-import {Captions, CaptionsOff, Mic, MicOff, Minus, PhoneCall, PhoneOff, RotateCcw, Square, X} from 'lucide-react';
+import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {Captions, CaptionsOff, Mic, MicOff, Minus, PhoneCall, PhoneOff, RotateCcw, Square, Volume2, VolumeX, X} from 'lucide-react';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {onSurfaceState,sendToPanel,type SurfaceAction,type SurfaceState} from './VoiceCallSurface';
 
 import {CallModelPortrait} from './CallModelPortrait';
+import {defaultCallVolume,validCallVolume} from './call-volume';
 const labels:Record<SurfaceState['phase'],string>={
   idle:'正在连接', opening:'正在连接麦克风', listening:'正在聆听', speaking:'正在聆听',
   recognizing:'正在识别', replying:'正在思考', playing:'正在说话', muted:'麦克风已静音', error:'通话已暂停',
@@ -20,23 +21,68 @@ export function CallWindow({session}:{session:string}){
   const [state,setState]=useState<SurfaceState>();
   const [captions,setCaptions]=useState(true);
   const [now,setNow]=useState(Date.now);
+  const [volumeOpen,setVolumeOpen]=useState(false);
+  const [volume,setVolume]=useState(defaultCallVolume);
+  const volumeMenu=useRef<HTMLSpanElement>(null);
+  const volumeButton=useRef<HTMLButtonElement>(null);
+  const volumeSlider=useRef<HTMLInputElement>(null);
+  const volumeAck=useRef({revision:0,value:defaultCallVolume});
+  const volumeSequence=useRef(0),pendingVolume=useRef(0);
   const act=useCallback((action:SurfaceAction)=>{
     void sendToPanel({session,action}).catch(()=>{if(action==='hangup')void getCurrentWindow().close();});
   },[session]);
   useEffect(()=>{
     let alive=true,timer:ReturnType<typeof setInterval>|undefined;
     const registration=onSurfaceState(next=>{
-      if(alive&&next.session===session)setState(next);
+      if(!alive||next.session!==session)return;
+      setState(next);
+      const {outputVolume,volumeRevision}=next;
+      if(!validCallVolume(outputVolume)||!Number.isSafeInteger(volumeRevision)||volumeRevision<volumeAck.current.revision)return;
+      volumeAck.current={revision:volumeRevision,value:outputVolume};
+      volumeSequence.current=Math.max(volumeSequence.current,volumeRevision);
+      if(volumeRevision>=pendingVolume.current){
+        pendingVolume.current=0;
+        setVolume(outputVolume);
+      }
     });
     const heartbeat=()=>{setNow(Date.now());act('ready');};
     void registration.then(off=>{
       if(!alive)return;
       heartbeat(); timer=setInterval(heartbeat,1000);
     }).catch(()=>act('hangup'));
-    const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();act('hangup');}};
-    window.addEventListener('keydown',key);
-    return ()=>{alive=false;clearInterval(timer);void registration.then(off=>off()).catch(()=>{});window.removeEventListener('keydown',key);};
+    return ()=>{alive=false;clearInterval(timer);void registration.then(off=>off()).catch(()=>{});};
   },[session,act]);
+  useLayoutEffect(()=>{if(volumeOpen)volumeSlider.current?.focus({preventScroll:true});},[volumeOpen]);
+  useEffect(()=>{
+    const key=(e:KeyboardEvent)=>{
+      if(e.key!=='Escape')return;
+      e.preventDefault();
+      if(e.repeat)return;
+      if(volumeOpen){setVolumeOpen(false);volumeButton.current?.focus({preventScroll:true});}
+      else act('hangup');
+    };
+    const outside=(e:PointerEvent)=>{
+      if(e.target instanceof Node&&!volumeMenu.current?.contains(e.target))setVolumeOpen(false);
+    };
+    window.addEventListener('keydown',key);
+    if(volumeOpen)window.addEventListener('pointerdown',outside);
+    return ()=>{
+      window.removeEventListener('keydown',key);
+      if(volumeOpen)window.removeEventListener('pointerdown',outside);
+    };
+  },[act,volumeOpen]);
+
+  const changeVolume=(value:number)=>{
+    if(!state||!validCallVolume(value))return;
+    const revision=++volumeSequence.current;
+    pendingVolume.current=revision;
+    setVolume(value);
+    void sendToPanel({session,action:'setOutputVolume',volume:value,revision}).catch(()=>{
+      if(pendingVolume.current!==revision)return;
+      pendingVolume.current=0;
+      setVolume(volumeAck.current.value);
+    });
+  };
 
   const phase=state?.phase??'opening', muted=!!state?.muted;
   const failed=phase==='error';
@@ -51,6 +97,20 @@ export function CallWindow({session}:{session:string}){
   return <main className="call-surface" data-phase={phase} aria-label="和普拉娜通话">
     <header className="call-title">
       <div data-tauri-drag-region><PhoneCall size={14} aria-hidden="true"/> 语音通话</div>
+      <span className="call-volume-menu" ref={volumeMenu}>
+        <button ref={volumeButton} type="button" className="call-volume-toggle" aria-label="调节通话音量"
+          aria-expanded={volumeOpen} aria-controls="call-volume-controls" title={`通话音量 ${volume}%`}
+          disabled={!state} onClick={()=>setVolumeOpen(open=>!open)}>
+          {volume===0?<VolumeX size={18} aria-hidden="true"/>:<Volume2 size={18} aria-hidden="true"/>}
+        </button>
+        <section className="call-volume-panel" id="call-volume-controls" aria-label="通话音量" hidden={!volumeOpen}>
+          <label htmlFor="call-output-volume"><span>通话音量</span><strong aria-hidden="true">{volume}%</strong></label>
+          <input ref={volumeSlider} id="call-output-volume" type="range" min={0} max={100}
+            step={1} value={volume} aria-valuetext={`${volume}%`} aria-describedby="call-volume-note"
+            onChange={e=>changeVolume(e.currentTarget.valueAsNumber)}/>
+          <small id="call-volume-note">只调节普拉娜的声音，不影响麦克风。</small>
+        </section>
+      </span>
       <button aria-label={captions?'关闭字幕':'开启字幕'} aria-pressed={captions} title={captions?'关闭字幕':'开启字幕'} onClick={()=>setCaptions(c=>!c)}>
         {captions?<Captions size={18}/>:<CaptionsOff size={18}/>}
       </button>
